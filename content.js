@@ -665,34 +665,50 @@
 
   async function saveViaMoreMenu(container, video, token) {
     const moreBtn = findMoreButton(container, video);
-    if (!moreBtn) return false;
+    if (!moreBtn) {
+      return { ok: false, reason: 'No Save button or More (•••) button on this reel' };
+    }
 
     syntheticClick(moreBtn);
     let saveItem = null;
+    let alreadySavedItem = null;
+    let seenTexts = [];
+
     for (let i = 0; i < 8; i++) {
       await waitWithToken(150, token);
-      if (!isAlive(token)) return false;
+      if (!isAlive(token)) return { ok: false, reason: 'stopped' };
 
       const menuItems = Array.from(document.querySelectorAll(
-        'div[role="dialog"] button, div[role="dialog"] [role="button"], div[role="menu"] [role="menuitem"], div[role="menu"] button, [role="menuitem"], button, [role="button"]'
+        'div[role="dialog"] button, div[role="dialog"] [role="button"], div[role="dialog"] [tabindex="0"], div[role="menu"] [role="menuitem"], div[role="menu"] button, [role="menuitem"], button, [role="button"]'
       )).filter(el => isElementVisible(el) && !el.closest('nav'));
 
-      saveItem = menuItems.find(item => {
+      const texts = [];
+      for (const item of menuItems) {
         const txt = (item.innerText || item.textContent || '').trim().toLowerCase();
-        return txt === 'save' || txt === 'save reel' || txt === 'save post' || txt === 'save video' || txt === 'add to saved' || txt === 'सहेजें' || txt === 'सेव करें';
-      });
-      if (saveItem) break;
+        if (txt && txt.length <= 40 && !texts.includes(txt)) texts.push(txt);
+        if (!saveItem && (txt === 'save' || txt === 'save reel' || txt === 'save post' || txt === 'save video' || txt === 'add to saved' || txt === 'bookmark' || txt === 'सहेजें' || txt === 'सेव करें')) {
+          saveItem = item;
+        } else if (!alreadySavedItem && (txt === 'unsave' || txt === 'saved' || txt === 'remove from saved' || txt === 'सहेजा गया')) {
+          alreadySavedItem = item;
+        }
+      }
+      if (texts.length) seenTexts = texts;
+      if (saveItem || alreadySavedItem) break;
     }
 
     if (saveItem) {
       syntheticClick(saveItem);
-      await waitWithToken(500, token);
-      return true;
+      await waitWithToken(550, token);
+      return { ok: true, reason: 'Saved via More menu' };
     }
 
     dispatchKey('Escape', 27);
     await waitWithToken(350, token);
-    return false;
+    if (alreadySavedItem) {
+      return { ok: false, alreadySaved: true, reason: 'Reel was already saved' };
+    }
+    const preview = seenTexts.slice(0, 6).join(', ') || 'none';
+    return { ok: false, reason: `More menu has no Save option (items: ${preview})` };
   }
 
   const FOLLOW_EXACT_TEXTS = new Set([
@@ -865,6 +881,7 @@
       '[contenteditable="true"][aria-label*="टिप्पणी" i]',
       '[contenteditable="true"][data-lexical-editor="true"]',
       '[contenteditable="true"][role="textbox"]',
+      'div.notranslate[contenteditable="true"]',
       'div[role="dialog"] textarea',
       'div[role="dialog"] input[type="text"]',
       'div[role="dialog"] [contenteditable="true"]',
@@ -1242,18 +1259,16 @@
     const commentProb = settings.commentProbability;
     const commentTexts = settings.commentTexts;
 
-    const isActionEligible = (reelsSince, minGap, maxGap, prob) => {
+    const isActionEligible = (reelsSince, nextGap, maxGap, prob) => {
       if (prob <= 0) return false;
       if (maxGap <= 1) return Math.random() < prob;
-      if (reelsSince < minGap) return false;
-      if (reelsSince >= maxGap) return true;
-      return Math.random() < prob;
+      return reelsSince >= nextGap;
     };
 
-    const wantLike = isActionEligible(reelsSinceLike, settings.likeMinGap, settings.likeMaxGap, likeProb);
-    const wantSave = isActionEligible(reelsSinceSave, settings.saveMinGap, settings.saveMaxGap, saveProb);
-    const wantFollow = isActionEligible(reelsSinceFollow, settings.followMinGap, settings.followMaxGap, followProb);
-    const wantComment = commentTexts.length > 0 && isActionEligible(reelsSinceComment, settings.commentMinGap, settings.commentMaxGap, commentProb);
+    const wantLike = isActionEligible(reelsSinceLike, nextLikeGap, settings.likeMaxGap, likeProb);
+    const wantSave = isActionEligible(reelsSinceSave, nextSaveGap, settings.saveMaxGap, saveProb);
+    const wantFollow = isActionEligible(reelsSinceFollow, nextFollowGap, settings.followMaxGap, followProb);
+    const wantComment = commentTexts.length > 0 && isActionEligible(reelsSinceComment, nextCommentGap, settings.commentMaxGap, commentProb);
 
     const likeBtnCandidate = wantLike ? findLikeButton(container, video) : null;
     const saveBtnCandidate = wantSave ? findSaveButton(container, video) : null;
@@ -1267,13 +1282,19 @@
     const canCommentHere = !!commentBtnCandidate;
 
     if (wantSave && !canSaveHere) {
-      await sendLog('info', 'Save skipped — Save button not found on this reel');
+      await sendLog('info', 'Save skipped — Save/More button not found on this reel');
+      reelsSinceSave = 0;
+      nextSaveGap = rollGap(settings.saveMinGap, settings.saveMaxGap, 5, 12);
     }
     if (wantFollow && !canFollowHere) {
       await sendLog('info', 'Follow skipped — already following or Follow button not visible');
+      reelsSinceFollow = 0;
+      nextFollowGap = rollGap(settings.followMinGap, settings.followMaxGap, 8, 25);
     }
     if (wantComment && !canCommentHere) {
       await sendLog('info', 'Comment skipped — Comment button not found on this reel');
+      reelsSinceComment = 0;
+      nextCommentGap = rollGap(settings.commentMinGap, settings.commentMaxGap, 10, 30);
     }
 
     const eligibleLike = wantLike && canLikeHere;
@@ -1350,14 +1371,24 @@
         await waitWithToken(randomDelay(300, 800), token);
         const btn = findSaveButton(container, video);
         let savedOk = false;
+        let saveFailReason = 'Save action did not complete on this reel';
+
         if (btn && !isAlreadySaved(btn) && isAlive(token)) {
           const beforeHtml = btn.innerHTML;
+          const btnDesc = `<${btn.tagName.toLowerCase()} label="${getSvgLabels(btn).join(',')}">`;
           syntheticClick(btn);
-          await waitWithToken(550, token);
+          await waitWithToken(750, token);
           const refreshedBtn = findSaveButton(container, video) || btn;
           savedOk = isAlreadySaved(refreshedBtn) || (refreshedBtn.innerHTML !== beforeHtml);
+          if (!savedOk) {
+            saveFailReason = `Direct Save ${btnDesc} clicked but state unchanged`;
+          }
         } else if (!btn && isAlive(token)) {
-          savedOk = await saveViaMoreMenu(container, video, token);
+          const menuRes = await saveViaMoreMenu(container, video, token);
+          savedOk = menuRes.ok;
+          saveFailReason = menuRes.reason || saveFailReason;
+        } else if (btn && isAlreadySaved(btn)) {
+          saveFailReason = 'Reel was already saved';
         }
 
         if (savedOk) {
@@ -1368,8 +1399,10 @@
           hudLog('save', `Saved! Next gap: ${nextSaveGap} reels`);
         } else {
           await releaseAct('save');
-          hudLog('warn', 'Save click did not register');
-          await sendLog('warn', 'Save action did not complete on this reel');
+          reelsSinceSave = 0;
+          nextSaveGap = rollGap(settings.saveMinGap, settings.saveMaxGap, 5, 12);
+          hudLog('warn', saveFailReason);
+          await sendLog('warn', saveFailReason);
         }
       }
     }
@@ -1423,6 +1456,8 @@
           hudLog('comment', `Posted! Next gap: ${nextCommentGap} reels`);
         } else {
           await releaseAct('comment');
+          reelsSinceComment = 0;
+          nextCommentGap = rollGap(settings.commentMinGap, settings.commentMaxGap, 10, 30);
         }
       }
     }
