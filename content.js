@@ -536,17 +536,17 @@
   }
 
   // --- ACTION BUTTON FINDERS ---
-  const LIKE_LABELS = new Set([
+  const LIKE_EXACT_OR_WORDS = [
     'like', 'unlike', 'me gusta', 'ya no me gusta', 'curtir', 'não curtir',
     "j'aime", "je n'aime plus", 'je n’aime plus', 'gefällt mir', 'gefällt mir nicht mehr',
     'mi piace', 'non mi piace più', 'पसंद करें', 'पसंद', 'पसंद निकालें', 'पसंद हटाएं',
     'beğen', 'beğenmekten vazgeç', 'нравится', 'не нравится', 'いいね！'
-  ]);
-  const UNLIKE_LABELS = new Set([
+  ];
+  const UNLIKE_WORDS = [
     'unlike', 'ya no me gusta', 'não curtir', "je n'aime plus", 'je n’aime plus',
     'gefällt mir nicht mehr', 'non mi piace più', 'पसंद निकालें', 'पसंद हटाएं',
     'beğenmekten vazgeç', 'не нравится'
-  ]);
+  ];
 
   function findLikeButton(container, video) {
     return searchButtonWithFallback(container, video, (root, vid) => {
@@ -554,7 +554,7 @@
       for (const el of root.querySelectorAll('button, [role="button"]')) {
         if (!isElementVisible(el) || !isLargeIcon(el)) continue;
         const labels = getSvgLabels(el);
-        if (labels.some(l => LIKE_LABELS.has(l))) {
+        if (labels.some(l => LIKE_EXACT_OR_WORDS.includes(l))) {
           matches.push(el);
           continue;
         }
@@ -574,7 +574,7 @@
   function isAlreadyLiked(likeBtn) {
     if (!likeBtn) return false;
     const labels = getSvgLabels(likeBtn);
-    if (labels.some(l => UNLIKE_LABELS.has(l))) return true;
+    if (labels.some(l => UNLIKE_WORDS.includes(l))) return true;
 
     for (const svgEl of likeBtn.querySelectorAll('svg, svg path')) {
       const fill = (svgEl.getAttribute('fill') || svgEl.style.fill || '').toLowerCase();
@@ -590,17 +590,14 @@
     return false;
   }
 
-  const SAVE_LABELS = new Set([
-    'save', 'saved', 'remove', 'add to saved', 'remove from saved',
-    'guardar', 'eliminar', 'salvar', 'remover', 'enregistrer', 'supprimer',
-    'speichern', 'entfernen', 'salva', 'rimuovi',
-    'सहेजें', 'सेव करें', 'सहेजा गया', 'हटाएं',
-    'kaydet', 'kaldır', 'сохранить', 'удалить', '保存'
-  ]);
-  const SAVED_LABELS = new Set([
-    'saved', 'remove', 'remove from saved', 'eliminar', 'remover', 'supprimer',
+  const SAVE_SUBSTRINGS = [
+    'save', 'bookmark', 'guardar', 'salvar', 'enregistrer', 'speichern', 'salva',
+    'सहेज', 'सेव', 'kaydet', 'сохранить', '保存'
+  ];
+  const SAVED_WORDS = [
+    'saved', 'remove', 'remove from saved', 'unsave', 'eliminar', 'remover', 'supprimer',
     'entfernen', 'rimuovi', 'सहेजा गया', 'हटाएं', 'kaldır', 'удалить'
-  ]);
+  ];
 
   function findSaveButton(container, video) {
     return searchButtonWithFallback(container, video, (root, vid) => {
@@ -610,10 +607,10 @@
         const labels = getSvgLabels(el);
         const isBookmarkSvg = Array.from(el.querySelectorAll('svg path, svg polygon')).some(node => {
           const d = node.getAttribute('d') || node.getAttribute('points') || '';
-          return d.includes('20 21') || d.includes('12 13.44') || d.includes('M20 22') || d.includes('M19 21') || d.includes('M18 21');
+          return d.includes('20 21') || d.includes('12 13.44') || d.includes('M20 22') || d.includes('M19 21') || d.includes('M18 21') || d.includes('M17.5 2');
         });
-        // Match bookmark SVG unconditionally or explicit save/saved labels
-        if (isBookmarkSvg || labels.some(l => SAVE_LABELS.has(l) && l !== 'remove')) {
+        const hasSaveLabel = labels.some(l => SAVE_SUBSTRINGS.some(sub => l.includes(sub)));
+        if (isBookmarkSvg || hasSaveLabel) {
           matches.push(el);
         }
       }
@@ -624,13 +621,56 @@
   function isAlreadySaved(saveBtn) {
     if (!saveBtn) return false;
     const labels = getSvgLabels(saveBtn);
-    if (labels.some(l => SAVED_LABELS.has(l))) return true;
-    // Unsaved uses <polygon fill="none">; saved uses filled <path>
+    if (labels.some(l => SAVED_WORDS.some(w => l === w || l.includes('remove from saved') || l.includes('saved')))) {
+      return true;
+    }
     const filledBookmarkPath = saveBtn.querySelector('svg path[d*="M20 22"]');
     if (filledBookmarkPath) {
       const fill = (filledBookmarkPath.getAttribute('fill') || '').toLowerCase();
       if (fill !== 'none') return true;
     }
+    return false;
+  }
+
+  function findMoreButton(container, video) {
+    return searchButtonWithFallback(container, video, (root, vid) => {
+      const matches = [];
+      for (const el of root.querySelectorAll('button, [role="button"]')) {
+        if (!isElementVisible(el) || !isLargeIcon(el)) continue;
+        const labels = getSvgLabels(el);
+        if (labels.some(l => l === 'more' || l === 'more options' || l.includes('more option') || l.includes('अधिक'))) {
+          matches.push(el);
+        }
+      }
+      return pickClosestVisibleButton(matches, vid);
+    });
+  }
+
+  async function saveViaMoreMenu(container, video, token) {
+    const moreBtn = findMoreButton(container, video);
+    if (!moreBtn) return false;
+
+    syntheticClick(moreBtn);
+    await waitWithToken(500, token);
+    if (!isAlive(token)) return false;
+
+    const menuItems = Array.from(document.querySelectorAll('div[role="dialog"] button, div[role="dialog"] [role="button"], div[role="menu"] [role="menuitem"], div[role="menu"] button, [role="menuitem"]'))
+      .filter(isElementVisible);
+
+    const saveItem = menuItems.find(item => {
+      const txt = (item.innerText || item.textContent || '').trim().toLowerCase();
+      return txt === 'save' || txt === 'save reel' || txt === 'save post' || txt === 'सहेजें' || txt === 'सेव करें';
+    });
+
+    if (saveItem) {
+      syntheticClick(saveItem);
+      await waitWithToken(450, token);
+      return true;
+    }
+
+    // Close menu if Save wasn't found (or already saved -> Unsave)
+    dispatchKey('Escape', 27);
+    await waitWithToken(350, token);
     return false;
   }
 
@@ -643,10 +683,19 @@
       const matches = [];
       for (const btn of root.querySelectorAll('button, [role="button"]')) {
         if (!isElementVisible(btn)) continue;
-        // Skip wrapper elements that contain nested buttons
-        if (btn.querySelector('button, [role="button"]')) continue;
-        const text = (btn.innerText || btn.textContent || '').trim().toLowerCase();
-        if (FOLLOW_EXACT_TEXTS.has(text)) {
+        const rawText = (btn.innerText || btn.textContent || '').replace(/[•·]/g, ' ').trim().toLowerCase();
+        const ariaLabel = (btn.getAttribute('aria-label') || '').trim().toLowerCase();
+
+        // Skip outer wrapper elements that contain another nested Follow button
+        const hasNestedFollow = Array.from(btn.querySelectorAll('button, [role="button"]')).some(child => {
+          const ct = (child.innerText || child.textContent || '').replace(/[•·]/g, ' ').trim().toLowerCase();
+          return FOLLOW_EXACT_TEXTS.has(ct);
+        });
+        if (hasNestedFollow) continue;
+
+        if (FOLLOW_EXACT_TEXTS.has(rawText)) {
+          matches.push(btn);
+        } else if (ariaLabel.startsWith('follow ') && !rawText.includes('following') && !rawText.includes('requested')) {
           matches.push(btn);
         }
       }
@@ -654,10 +703,10 @@
     });
   }
 
-  const COMMENT_LABELS = new Set([
+  const COMMENT_SUBSTRINGS = [
     'comment', 'comentar', 'commenter', 'kommentieren', 'commenta',
-    'टिप्पणी', 'टिप्पणी करें', 'कमेंट', 'yorum yap', 'комментировать', 'コメント'
-  ]);
+    'टिप्पणी', 'कमेंट', 'yorum', 'коммент', 'コメント'
+  ];
 
   function findCommentButton(container, video) {
     return searchButtonWithFallback(container, video, (root, vid) => {
@@ -665,7 +714,11 @@
       for (const el of root.querySelectorAll('button, [role="button"]')) {
         if (!isElementVisible(el) || !isLargeIcon(el)) continue;
         const labels = getSvgLabels(el);
-        if (labels.some(l => COMMENT_LABELS.has(l))) {
+        const hasCommentLabel = labels.some(l =>
+          COMMENT_SUBSTRINGS.some(sub => l.includes(sub)) &&
+          !l.includes('turn off') && !l.includes('disable') && !l.includes('hide')
+        );
+        if (hasCommentLabel) {
           matches.push(el);
           continue;
         }
@@ -776,12 +829,15 @@
       'textarea[aria-label*="टिप्पणी" i]',
       'textarea[placeholder*="टिप्पणी" i]',
       '[contenteditable="true"][aria-label*="comment" i]',
+      '[contenteditable="true"][aria-placeholder*="comment" i]',
       '[contenteditable="true"][aria-label*="टिप्पणी" i]',
+      '[contenteditable="true"][data-lexical-editor="true"]',
       '[contenteditable="true"][role="textbox"]',
       'div[role="dialog"] textarea',
       'div[role="dialog"] input[type="text"]',
       'div[role="dialog"] [contenteditable="true"]',
-      'form textarea'
+      'form textarea',
+      'form input[type="text"]'
     ];
     for (const sel of selectors) {
       for (const el of document.querySelectorAll(sel)) {
@@ -797,15 +853,23 @@
     const POST_TEXTS = new Set([
       'post', 'पोस्ट करें', 'पोस्ट', 'publicar', 'publier', 'posten', 'pubblica', 'send', 'भेजें', 'paylaş', 'опубликовать'
     ]);
+    const isPostCandidate = (b) => {
+      const t = (b.innerText || b.textContent || '').trim().toLowerCase();
+      const label = (b.getAttribute('aria-label') || '').trim().toLowerCase();
+      const svgLabels = getSvgLabels(b);
+      return (
+        b.type === 'submit' ||
+        POST_TEXTS.has(t) ||
+        POST_TEXTS.has(label) ||
+        svgLabels.some(l => POST_TEXTS.has(l))
+      );
+    };
+
     let scope = field.closest('form');
     if (!scope) {
       let p = field.parentElement;
-      for (let i = 0; i < 6 && p && p !== document.body; i++) {
-        const hasSubmitOrPost = Array.from(p.querySelectorAll('button, [role="button"]')).some(b => {
-          const t = (b.innerText || b.textContent || '').trim().toLowerCase();
-          return b.type === 'submit' || POST_TEXTS.has(t);
-        });
-        if (hasSubmitOrPost) {
+      for (let i = 0; i < 8 && p && p !== document.body; i++) {
+        if (Array.from(p.querySelectorAll('button, [role="button"]')).some(isPostCandidate)) {
           scope = p;
           break;
         }
@@ -817,8 +881,7 @@
     for (const btn of scope.querySelectorAll('button, [role="button"]')) {
       if (!isElementVisible(btn)) continue;
       if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
-      const t = (btn.innerText || btn.textContent || '').trim().toLowerCase();
-      if (btn.type === 'submit' || POST_TEXTS.has(t)) {
+      if (isPostCandidate(btn)) {
         return btn;
       }
     }
@@ -855,7 +918,18 @@
       return true;
     }
 
-    // contenteditable (Lexical / Draft.js editor)
+    // contenteditable (Lexical / Draft.js editor): place caret inside before execCommand
+    try {
+      const sel = window.getSelection();
+      if (sel) {
+        const range = document.createRange();
+        range.selectNodeContents(field);
+        range.collapse(false);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+    } catch (e) {}
+
     for (const ch of text) {
       if (!isAlive(token)) return false;
       const inserted = document.execCommand('insertText', false, ch);
@@ -1097,20 +1171,44 @@
     const commentProb = settings.commentProbability;
     const commentTexts = settings.commentTexts;
 
-    const likeBtnCandidate = likeProb > 0 ? findLikeButton(container, video) : null;
-    const saveBtnCandidate = saveProb > 0 ? findSaveButton(container, video) : null;
-    const followBtnCandidate = followProb > 0 ? findFollowButton(container, video) : null;
-    const commentBtnCandidate = (commentProb > 0 && commentTexts.length > 0) ? findCommentButton(container, video) : null;
+    const isActionEligible = (reelsSince, minGap, maxGap, prob) => {
+      if (prob <= 0) return false;
+      if (maxGap <= 1) return Math.random() < prob;
+      if (reelsSince < minGap) return false;
+      if (reelsSince >= maxGap) return true;
+      return Math.random() < prob;
+    };
+
+    const wantLike = isActionEligible(reelsSinceLike, settings.likeMinGap, settings.likeMaxGap, likeProb);
+    const wantSave = isActionEligible(reelsSinceSave, settings.saveMinGap, settings.saveMaxGap, saveProb);
+    const wantFollow = isActionEligible(reelsSinceFollow, settings.followMinGap, settings.followMaxGap, followProb);
+    const wantComment = commentTexts.length > 0 && isActionEligible(reelsSinceComment, settings.commentMinGap, settings.commentMaxGap, commentProb);
+
+    const likeBtnCandidate = wantLike ? findLikeButton(container, video) : null;
+    const saveBtnCandidate = wantSave ? findSaveButton(container, video) : null;
+    const moreBtnCandidate = (wantSave && !saveBtnCandidate) ? findMoreButton(container, video) : null;
+    const followBtnCandidate = wantFollow ? findFollowButton(container, video) : null;
+    const commentBtnCandidate = wantComment ? findCommentButton(container, video) : null;
 
     const canLikeHere = !!(likeBtnCandidate && !isAlreadyLiked(likeBtnCandidate));
-    const canSaveHere = !!(saveBtnCandidate && !isAlreadySaved(saveBtnCandidate));
+    const canSaveHere = !!((saveBtnCandidate && !isAlreadySaved(saveBtnCandidate)) || moreBtnCandidate);
     const canFollowHere = !!followBtnCandidate;
     const canCommentHere = !!commentBtnCandidate;
 
-    const eligibleLike = canLikeHere && reelsSinceLike >= nextLikeGap && Math.random() < likeProb;
-    const eligibleSave = canSaveHere && reelsSinceSave >= nextSaveGap && Math.random() < saveProb;
-    const eligibleComment = canCommentHere && reelsSinceComment >= nextCommentGap && Math.random() < commentProb;
-    const eligibleFollow = canFollowHere && reelsSinceFollow >= nextFollowGap && Math.random() < followProb;
+    if (wantSave && !canSaveHere) {
+      await sendLog('info', 'Save skipped — Save button not found on this reel');
+    }
+    if (wantFollow && !canFollowHere) {
+      await sendLog('info', 'Follow skipped — already following or Follow button not visible');
+    }
+    if (wantComment && !canCommentHere) {
+      await sendLog('info', 'Comment skipped — Comment button not found on this reel');
+    }
+
+    const eligibleLike = wantLike && canLikeHere;
+    const eligibleSave = wantSave && canSaveHere;
+    const eligibleComment = wantComment && canCommentHere;
+    const eligibleFollow = wantFollow && canFollowHere;
 
     let willLike = false;
     let willSave = false;
@@ -1118,23 +1216,18 @@
     let willFollow = false;
 
     if (settings.separateActions) {
-      // Pick at most ONE primary action per reel (Like OR Save OR Comment)
+      // Pick at most ONE primary action per reel, prioritizing overdue/rarer actions so Like doesn't starve Save/Comment
       const candidates = [];
-      if (eligibleComment) candidates.push('comment');
-      if (eligibleSave) candidates.push('save');
-      if (eligibleLike) candidates.push('like');
+      if (eligibleComment) candidates.push({ type: 'comment', overdue: reelsSinceComment >= settings.commentMaxGap, priority: 3 });
+      if (eligibleSave) candidates.push({ type: 'save', overdue: reelsSinceSave >= settings.saveMaxGap, priority: 2 });
+      if (eligibleLike) candidates.push({ type: 'like', overdue: reelsSinceLike >= settings.likeMaxGap, priority: 1 });
 
       if (candidates.length > 0) {
-        if (candidates.includes('like') && candidates.includes('save') && !candidates.includes('comment')) {
-          const chosen = Math.random() < 0.65 ? 'like' : 'save';
-          if (chosen === 'like') willLike = true;
-          else willSave = true;
-        } else {
-          const chosen = candidates[Math.floor(Math.random() * candidates.length)];
-          if (chosen === 'comment') willComment = true;
-          else if (chosen === 'save') willSave = true;
-          else if (chosen === 'like') willLike = true;
-        }
+        candidates.sort((a, b) => (Number(b.overdue) - Number(a.overdue)) || (b.priority - a.priority));
+        const chosen = candidates[0].type;
+        if (chosen === 'comment') willComment = true;
+        else if (chosen === 'save') willSave = true;
+        else if (chosen === 'like') willLike = true;
       }
       if (eligibleFollow && !willComment) {
         willFollow = true;
@@ -1176,7 +1269,7 @@
       }
     }
 
-    // 5. Perform Save (with hourly quota enforcement & verification)
+    // 5. Perform Save (direct button or More-menu fallback, with hourly quota enforcement & verification)
     if (willSave && isAlive(token)) {
       const slot = await reserveSlot('save');
       if (!slot.allowed) {
@@ -1185,23 +1278,26 @@
       } else {
         await waitWithToken(randomDelay(300, 800), token);
         const btn = findSaveButton(container, video);
+        let savedOk = false;
         if (btn && !isAlreadySaved(btn) && isAlive(token)) {
           syntheticClick(btn);
           await waitWithToken(450, token);
           const refreshedBtn = findSaveButton(container, video) || btn;
-          if (isAlreadySaved(refreshedBtn)) {
-            await sendAction('save', 'Saved reel');
-            sessionCounts.saved++;
-            reelsSinceSave = 0;
-            nextSaveGap = rollGap(settings.saveMinGap, settings.saveMaxGap, 5, 12);
-            hudLog('save', `Saved! Next gap: ${nextSaveGap} reels`);
-          } else {
-            await releaseAct('save');
-            hudLog('warn', 'Save click did not register');
-            await sendLog('warn', 'Save click did not toggle button state');
-          }
+          savedOk = isAlreadySaved(refreshedBtn);
+        } else if (!btn && isAlive(token)) {
+          savedOk = await saveViaMoreMenu(container, video, token);
+        }
+
+        if (savedOk) {
+          await sendAction('save', 'Saved reel');
+          sessionCounts.saved++;
+          reelsSinceSave = 0;
+          nextSaveGap = rollGap(settings.saveMinGap, settings.saveMaxGap, 5, 12);
+          hudLog('save', `Saved! Next gap: ${nextSaveGap} reels`);
         } else {
           await releaseAct('save');
+          hudLog('warn', 'Save click did not register');
+          await sendLog('warn', 'Save action did not complete on this reel');
         }
       }
     }
