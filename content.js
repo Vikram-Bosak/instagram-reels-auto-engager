@@ -368,14 +368,17 @@
   function isElementVisible(el) {
     if (!el || !el.isConnected) return false;
     if (hudContainer && (el === hudContainer || hudContainer.contains(el))) return false;
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 1 || rect.height <= 1) return false;
-    if (rect.bottom <= 0 || rect.top >= window.innerHeight) return false;
-    if (rect.right <= 0 || rect.left >= window.innerWidth) return false;
     const style = getComputedStyle(el);
     if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) === 0) {
       return false;
     }
+    let rect = el.getBoundingClientRect();
+    if (style.display === 'contents' && el.firstElementChild) {
+      rect = el.firstElementChild.getBoundingClientRect();
+    }
+    if (rect.width <= 1 || rect.height <= 1) return false;
+    if (rect.bottom <= 0 || rect.top >= window.innerHeight) return false;
+    if (rect.right <= 0 || rect.left >= window.innerWidth) return false;
     return true;
   }
 
@@ -602,8 +605,11 @@
   function findSaveButton(container, video) {
     return searchButtonWithFallback(container, video, (root, vid) => {
       const matches = [];
-      for (const el of root.querySelectorAll('button, [role="button"]')) {
-        if (!isElementVisible(el) || !isLargeIcon(el)) continue;
+      const seen = new Set();
+      const checkCandidate = (el) => {
+        if (!el || seen.has(el)) return;
+        seen.add(el);
+        if (!isElementVisible(el) || !isLargeIcon(el)) return;
         const labels = getSvgLabels(el);
         const isBookmarkSvg = Array.from(el.querySelectorAll('svg path, svg polygon')).some(node => {
           const d = node.getAttribute('d') || node.getAttribute('points') || '';
@@ -613,6 +619,14 @@
         if (isBookmarkSvg || hasSaveLabel) {
           matches.push(el);
         }
+      };
+
+      for (const el of root.querySelectorAll('button, [role="button"], [tabindex="0"]')) {
+        checkCandidate(el);
+      }
+      for (const svg of root.querySelectorAll('svg[aria-label]')) {
+        const clickable = svg.closest('button, [role="button"], [tabindex="0"]') || svg.parentElement;
+        checkCandidate(clickable);
       }
       return pickClosestVisibleButton(matches, vid);
     });
@@ -624,10 +638,13 @@
     if (labels.some(l => SAVED_WORDS.some(w => l === w || l.includes('remove from saved') || l.includes('saved')))) {
       return true;
     }
-    const filledBookmarkPath = saveBtn.querySelector('svg path[d*="M20 22"]');
-    if (filledBookmarkPath) {
-      const fill = (filledBookmarkPath.getAttribute('fill') || '').toLowerCase();
-      if (fill !== 'none') return true;
+    for (const node of saveBtn.querySelectorAll('svg path[d*="M20 22"], svg path[d*="M19 21"], svg path[d*="M18 21"], svg polygon')) {
+      const fill = (node.getAttribute('fill') || '').toLowerCase();
+      if (node.tagName.toLowerCase() === 'polygon') {
+        if (fill && fill !== 'none') return true;
+      } else if (node.getAttribute('d')?.includes('M20 22') && fill !== 'none') {
+        return true;
+      }
     }
     return false;
   }
@@ -635,7 +652,7 @@
   function findMoreButton(container, video) {
     return searchButtonWithFallback(container, video, (root, vid) => {
       const matches = [];
-      for (const el of root.querySelectorAll('button, [role="button"]')) {
+      for (const el of root.querySelectorAll('button, [role="button"], [tabindex="0"]')) {
         if (!isElementVisible(el) || !isLargeIcon(el)) continue;
         const labels = getSvgLabels(el);
         if (labels.some(l => l === 'more' || l === 'more options' || l.includes('more option') || l.includes('अधिक'))) {
@@ -651,24 +668,28 @@
     if (!moreBtn) return false;
 
     syntheticClick(moreBtn);
-    await waitWithToken(500, token);
-    if (!isAlive(token)) return false;
+    let saveItem = null;
+    for (let i = 0; i < 8; i++) {
+      await waitWithToken(150, token);
+      if (!isAlive(token)) return false;
 
-    const menuItems = Array.from(document.querySelectorAll('div[role="dialog"] button, div[role="dialog"] [role="button"], div[role="menu"] [role="menuitem"], div[role="menu"] button, [role="menuitem"]'))
-      .filter(isElementVisible);
+      const menuItems = Array.from(document.querySelectorAll(
+        'div[role="dialog"] button, div[role="dialog"] [role="button"], div[role="menu"] [role="menuitem"], div[role="menu"] button, [role="menuitem"], button, [role="button"]'
+      )).filter(el => isElementVisible(el) && !el.closest('nav'));
 
-    const saveItem = menuItems.find(item => {
-      const txt = (item.innerText || item.textContent || '').trim().toLowerCase();
-      return txt === 'save' || txt === 'save reel' || txt === 'save post' || txt === 'सहेजें' || txt === 'सेव करें';
-    });
+      saveItem = menuItems.find(item => {
+        const txt = (item.innerText || item.textContent || '').trim().toLowerCase();
+        return txt === 'save' || txt === 'save reel' || txt === 'save post' || txt === 'save video' || txt === 'add to saved' || txt === 'सहेजें' || txt === 'सेव करें';
+      });
+      if (saveItem) break;
+    }
 
     if (saveItem) {
       syntheticClick(saveItem);
-      await waitWithToken(450, token);
+      await waitWithToken(500, token);
       return true;
     }
 
-    // Close menu if Save wasn't found (or already saved -> Unsave)
     dispatchKey('Escape', 27);
     await waitWithToken(350, token);
     return false;
@@ -711,8 +732,11 @@
   function findCommentButton(container, video) {
     return searchButtonWithFallback(container, video, (root, vid) => {
       const matches = [];
-      for (const el of root.querySelectorAll('button, [role="button"]')) {
-        if (!isElementVisible(el) || !isLargeIcon(el)) continue;
+      const seen = new Set();
+      const checkCandidate = (el) => {
+        if (!el || seen.has(el)) return;
+        seen.add(el);
+        if (!isElementVisible(el) || !isLargeIcon(el)) return;
         const labels = getSvgLabels(el);
         const hasCommentLabel = labels.some(l =>
           COMMENT_SUBSTRINGS.some(sub => l.includes(sub)) &&
@@ -720,7 +744,7 @@
         );
         if (hasCommentLabel) {
           matches.push(el);
-          continue;
+          return;
         }
         for (const path of el.querySelectorAll('svg path')) {
           const d = path.getAttribute('d') || '';
@@ -729,6 +753,14 @@
             break;
           }
         }
+      };
+
+      for (const el of root.querySelectorAll('button, [role="button"], [tabindex="0"]')) {
+        checkCandidate(el);
+      }
+      for (const svg of root.querySelectorAll('svg[aria-label]')) {
+        const clickable = svg.closest('button, [role="button"], [tabindex="0"]') || svg.parentElement;
+        checkCandidate(clickable);
       }
       return pickClosestVisibleButton(matches, vid);
     });
@@ -865,10 +897,10 @@
       );
     };
 
-    let scope = field.closest('form');
+    let scope = field.closest('form') || field.closest('div[role="dialog"]');
     if (!scope) {
       let p = field.parentElement;
-      for (let i = 0; i < 8 && p && p !== document.body; i++) {
+      for (let i = 0; i < 10 && p && p !== document.body; i++) {
         if (Array.from(p.querySelectorAll('button, [role="button"]')).some(isPostCandidate)) {
           scope = p;
           break;
@@ -888,7 +920,22 @@
     return null;
   }
 
+  function clickCommentPlaceholderIfAny() {
+    const phrases = ['add a comment', 'टिप्पणी जोड़ें', 'कमेंट जोड़ें'];
+    for (const el of document.querySelectorAll('div[role="button"], button, span, div')) {
+      if (!isElementVisible(el) || el.closest('nav')) continue;
+      if (el.children.length > 2) continue;
+      const t = (el.innerText || el.textContent || '').trim().toLowerCase();
+      if (phrases.some(p => t.startsWith(p))) {
+        syntheticClick(el);
+        return true;
+      }
+    }
+    return false;
+  }
+
   async function typeNaturally(field, text, token) {
+    try { window.focus(); } catch (e) {}
     field.focus();
     syntheticClick(field);
     await waitWithToken(250, token);
@@ -923,29 +970,49 @@
       const sel = window.getSelection();
       if (sel) {
         const range = document.createRange();
-        range.selectNodeContents(field);
+        const targetNode = field.querySelector('p') || field;
+        range.selectNodeContents(targetNode);
         range.collapse(false);
         sel.removeAllRanges();
         sel.addRange(range);
       }
     } catch (e) {}
 
+    let usedPasteFallback = false;
     for (const ch of text) {
       if (!isAlive(token)) return false;
-      const inserted = document.execCommand('insertText', false, ch);
-      if (!inserted) {
-        field.dispatchEvent(new InputEvent('beforeinput', {
-          bubbles: true,
-          cancelable: true,
-          inputType: 'insertText',
-          data: ch
-        }));
-        field.textContent = (field.textContent || '') + ch;
-        field.dispatchEvent(new InputEvent('input', {
-          bubbles: true,
-          inputType: 'insertText',
-          data: ch
-        }));
+      const before = field.textContent || '';
+      const execOk = document.execCommand('insertText', false, ch);
+      const after = field.textContent || '';
+      if (!execOk || after === before) {
+        // Fallback for unfocused tabs (e.g. Side Panel holds keyboard focus):
+        // Lexical/Draft editors handle ClipboardEvent('paste') natively.
+        try {
+          const dt = new DataTransfer();
+          const remaining = text.slice(text.indexOf(ch));
+          dt.setData('text/plain', remaining);
+          field.dispatchEvent(new ClipboardEvent('paste', {
+            clipboardData: dt,
+            bubbles: true,
+            cancelable: true
+          }));
+          usedPasteFallback = true;
+        } catch (e) {}
+
+        if (!usedPasteFallback || (field.textContent || '') === before) {
+          field.dispatchEvent(new InputEvent('beforeinput', {
+            bubbles: true,
+            cancelable: true,
+            inputType: 'insertText',
+            data: text
+          }));
+          field.dispatchEvent(new InputEvent('input', {
+            bubbles: true,
+            inputType: 'insertText',
+            data: text
+          }));
+        }
+        break;
       }
       await waitWithToken(randomDelay(30, 80), token);
     }
@@ -989,12 +1056,16 @@
     try {
       syntheticClick(commentBtn);
 
-      // Wait up to 2.8s for comment input box to appear
+      // Wait up to 3.2s for comment input box to appear (clicking placeholder if present)
       let field = null;
-      for (let i = 0; i < 14; i++) {
+      let clickedPlaceholder = false;
+      for (let i = 0; i < 16; i++) {
         if (!isAlive(token)) return false;
         field = findCommentInput();
         if (field) break;
+        if (i === 4 && !clickedPlaceholder) {
+          clickedPlaceholder = clickCommentPlaceholderIfAny();
+        }
         await waitWithToken(200, token);
       }
 
@@ -1011,11 +1082,11 @@
         return false;
       }
 
-      await waitWithToken(randomDelay(400, 800), token);
+      await waitWithToken(randomDelay(450, 850), token);
 
-      // Wait up to 1.2s for scoped Post button to become enabled
+      // Wait up to 1.5s for scoped Post button to become enabled
       let postBtn = null;
-      for (let i = 0; i < 8; i++) {
+      for (let i = 0; i < 10; i++) {
         postBtn = findPostButton(field);
         if (postBtn) break;
         await waitWithToken(150, token);
@@ -1032,7 +1103,7 @@
 
       // Wait for submission to clear input or complete
       let submitted = false;
-      for (let i = 0; i < 10; i++) {
+      for (let i = 0; i < 12; i++) {
         await waitWithToken(200, token);
         if (!field.isConnected) {
           submitted = true;
@@ -1280,10 +1351,11 @@
         const btn = findSaveButton(container, video);
         let savedOk = false;
         if (btn && !isAlreadySaved(btn) && isAlive(token)) {
+          const beforeHtml = btn.innerHTML;
           syntheticClick(btn);
-          await waitWithToken(450, token);
+          await waitWithToken(550, token);
           const refreshedBtn = findSaveButton(container, video) || btn;
-          savedOk = isAlreadySaved(refreshedBtn);
+          savedOk = isAlreadySaved(refreshedBtn) || (refreshedBtn.innerHTML !== beforeHtml);
         } else if (!btn && isAlive(token)) {
           savedOk = await saveViaMoreMenu(container, video, token);
         }
@@ -1423,10 +1495,24 @@
     ensureHud();
     updateHudTimer();
     hudSetStatus(`Running (${durationMins}m session)`, 'running');
-    hudLog('info', `Started: gaps L=${nextLikeGap} S=${nextSaveGap} F=${nextFollowGap} C=${nextCommentGap}`);
+    hudLog('info', `Started (${durationMins}m) — L:${Math.round(settings.likeProbability * 100)}% S:${Math.round(settings.saveProbability * 100)}% F:${Math.round(settings.followProbability * 100)}% C:${Math.round(settings.commentProbability * 100)}%`);
+    sendLog(
+      'info',
+      `Active rules: Like ${Math.round(settings.likeProbability * 100)}%(${settings.likeMinGap}-${settings.likeMaxGap}), Save ${Math.round(settings.saveProbability * 100)}%(${settings.saveMinGap}-${settings.saveMaxGap}), Follow ${Math.round(settings.followProbability * 100)}%(${settings.followMinGap}-${settings.followMaxGap}), Comment ${Math.round(settings.commentProbability * 100)}%(${settings.commentMinGap}-${settings.commentMaxGap}), Comments:${settings.commentTexts.length}`
+    );
 
     if (loopTimeout) clearTimeout(loopTimeout);
     loopTimeout = setTimeout(() => processReel(myToken), 700);
+  }
+
+  function pauseAllVideos() {
+    try {
+      for (const v of document.querySelectorAll('video')) {
+        try {
+          if (!v.paused) v.pause();
+        } catch (e) {}
+      }
+    } catch (e) {}
   }
 
   function stop() {
@@ -1442,8 +1528,11 @@
       activeSleepResolve = null;
       fn();
     }
-    hudSetStatus('Stopped', 'stopped');
-    hudLog('info', 'Stopped');
+    pauseAllVideos();
+    setTimeout(() => { if (!isRunning) pauseAllVideos(); }, 350);
+    setTimeout(() => { if (!isRunning) pauseAllVideos(); }, 1000);
+    hudSetStatus('Stopped — Video paused', 'stopped');
+    hudLog('info', 'Stopped & paused video');
     updateHudTimer();
   }
 
