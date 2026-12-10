@@ -12,6 +12,9 @@
 
   let isRunning = false;
   let isPaused = false;
+  let pauseLockActive = false;
+  let pauseLockInterval = null;
+  const mutedByLock = new WeakSet();
   let runToken = 0;
   let loopTimeout = null;
   let activeSleepResolve = null;
@@ -1495,6 +1498,7 @@
   // --- START & STOP HANDLERS ---
   async function start(payload) {
     if (isRunning) return;
+    releasePauseLock();
     isRunning = true;
     isPaused = false;
     runToken++;
@@ -1540,12 +1544,92 @@
     loopTimeout = setTimeout(() => processReel(myToken), 700);
   }
 
-  function pauseAllVideos() {
+  function clickExplicitPauseIfPlaying() {
     try {
-      for (const v of document.querySelectorAll('video')) {
+      const v = findVisibleVideo();
+      if (!v || v.paused) return;
+      for (const el of document.querySelectorAll('button[aria-label="Pause" i], [role="button"][aria-label="Pause" i], svg[aria-label="Pause" i]')) {
+        const btn = el.closest('button, [role="button"]') || el;
+        if (isElementVisible(btn)) {
+          syntheticClick(btn);
+          break;
+        }
+      }
+    } catch (e) {}
+  }
+
+  function pauseAllVideos(muteDuringLock = false) {
+    try {
+      for (const media of document.querySelectorAll('video, audio')) {
         try {
-          if (!v.paused) v.pause();
+          if (muteDuringLock && !media.muted) {
+            mutedByLock.add(media);
+            media.muted = true;
+          }
+          if (!media.paused) media.pause();
         } catch (e) {}
+      }
+    } catch (e) {}
+  }
+
+  function onLockedMediaPlay(e) {
+    if (!pauseLockActive || isRunning) return;
+    const target = e.target;
+    if (!target || (target.tagName !== 'VIDEO' && target.tagName !== 'AUDIO')) return;
+    try {
+      if (!target.muted) {
+        mutedByLock.add(target);
+        target.muted = true;
+      }
+      target.pause();
+    } catch (err) {}
+  }
+
+  function onUserUnlockInteraction(e) {
+    if (!pauseLockActive) return;
+    if (e && e.isTrusted) {
+      releasePauseLock();
+    }
+  }
+
+  function activatePauseLock() {
+    if (pauseLockActive) {
+      pauseAllVideos(true);
+      return;
+    }
+    pauseLockActive = true;
+    clickExplicitPauseIfPlaying();
+    pauseAllVideos(true);
+    document.addEventListener('play', onLockedMediaPlay, true);
+    document.addEventListener('playing', onLockedMediaPlay, true);
+    document.addEventListener('pointerdown', onUserUnlockInteraction, true);
+    document.addEventListener('keydown', onUserUnlockInteraction, true);
+    if (pauseLockInterval) clearInterval(pauseLockInterval);
+    pauseLockInterval = setInterval(() => {
+      if (!pauseLockActive || isRunning) {
+        releasePauseLock();
+        return;
+      }
+      pauseAllVideos(true);
+    }, 400);
+  }
+
+  function releasePauseLock() {
+    pauseLockActive = false;
+    if (pauseLockInterval) {
+      clearInterval(pauseLockInterval);
+      pauseLockInterval = null;
+    }
+    document.removeEventListener('play', onLockedMediaPlay, true);
+    document.removeEventListener('playing', onLockedMediaPlay, true);
+    document.removeEventListener('pointerdown', onUserUnlockInteraction, true);
+    document.removeEventListener('keydown', onUserUnlockInteraction, true);
+    try {
+      for (const media of document.querySelectorAll('video, audio')) {
+        if (mutedByLock.has(media)) {
+          mutedByLock.delete(media);
+          media.muted = false;
+        }
       }
     } catch (e) {}
   }
@@ -1563,11 +1647,9 @@
       activeSleepResolve = null;
       fn();
     }
-    pauseAllVideos();
-    setTimeout(() => { if (!isRunning) pauseAllVideos(); }, 350);
-    setTimeout(() => { if (!isRunning) pauseAllVideos(); }, 1000);
-    hudSetStatus('Stopped — Video paused', 'stopped');
-    hudLog('info', 'Stopped & paused video');
+    activatePauseLock();
+    hudSetStatus('Stopped — Player off', 'stopped');
+    hudLog('info', 'Stopped & video player paused');
     updateHudTimer();
   }
 
@@ -1606,6 +1688,14 @@
     if (areaName !== 'local') return;
     if (changes.ig_auto_settings && changes.ig_auto_settings.newValue) {
       applyLiveSettingsUpdate(changes.ig_auto_settings.newValue);
+    }
+    if (changes.ig_auto_state && changes.ig_auto_state.newValue) {
+      const st = changes.ig_auto_state.newValue;
+      if (!st.isRunning && isRunning) {
+        stop();
+      } else if (st.isRunning && !isRunning) {
+        start(st);
+      }
     }
   });
 
