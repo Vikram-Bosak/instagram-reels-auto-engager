@@ -1,0 +1,44 @@
+{
+  "manifest_version": 3,
+  "name": "Instagram Reels Auto-Engager",
+  "version": "1.0.0",
+  "description": "Automates scrolling, liking, following and commenting on Instagram Reels, with rate limits and human-like pacing.",
+  "permissions": [
+    "storage",
+    "scripting",
+    "alarms",
+    "tabs",
+    "sidePanel"
+  ],
+  "host_permissions": [
+    "https://*.instagram.com/*",
+    "https://instagram.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "icons": {
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "Instagram Reels Auto-Engager",
+    "default_icon": {
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.instagram.com/*",
+        "https://instagram.com/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_end"
+    }
+  ],
+  "side_panel": {
+    "default_path": "panel.html"
+  }
+}

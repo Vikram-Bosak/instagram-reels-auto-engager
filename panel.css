@@ -1,0 +1,584 @@
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  background: #121212;
+  color: #ffffff;
+  font-size: 14px;
+  padding: 20px;
+  min-height: 100vh;
+}
+
+.panel-container {
+  max-width: 600px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border-bottom: 1px solid #333;
+  padding-bottom: 12px;
+}
+
+header h1 {
+  font-size: 22px;
+  background: linear-gradient(45deg, #f09433, #e6683c, #dc2743, #cc2366, #bc1888);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+
+.status-badge {
+  padding: 6px 14px;
+  border-radius: 20px;
+  background: #444;
+  font-weight: 600;
+  font-size: 13px;
+}
+.status-badge.running {
+  background: #4caf50;
+  color: #fff;
+}
+.status-badge.stopped {
+  background: #f44336;
+  color: #fff;
+}
+
+.controls {
+  display: flex;
+  justify-content: center;
+  margin: 8px 0;
+}
+
+.master-btn {
+  padding: 16px 48px;
+  border: none;
+  border-radius: 40px;
+  font-size: 20px;
+  font-weight: 700;
+  background: linear-gradient(45deg, #f09433, #e6683c);
+  color: #fff;
+  cursor: pointer;
+  transition: transform 0.1s, opacity 0.2s;
+}
+.master-btn:hover {
+  opacity: 0.85;
+}
+.master-btn:active {
+  transform: scale(0.96);
+}
+.master-btn.running {
+  background: #dc2743;
+}
+
+.hint {
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: #2a1f14;
+  border: 1px solid #7a4a1e;
+  color: #ffcf9e;
+  font-size: 13px;
+  line-height: 1.45;
+  text-align: center;
+}
+
+.settings-group, .stats-group, .log-group {
+  background: #1e1e1e;
+  border-radius: 12px;
+  padding: 16px 20px;
+}
+
+.settings-group h2, .stats-group h2, .log-group h2 {
+  font-size: 16px;
+  margin-bottom: 12px;
+  color: #aaa;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.slider-item {
+  margin-bottom: 16px;
+}
+.slider-item label {
+  display: flex;
+  justify-content: space-between;
+}
+.slider-item input[type="range"] {
+  width: 100%;
+  margin-top: 4px;
+  accent-color: #e6683c;
+}
+.slider-item select {
+  width: 100%;
+  padding: 8px;
+  border-radius: 6px;
+  background: #2a2a2a;
+  color: #fff;
+  border: 1px solid #444;
+  margin-top: 4px;
+}
+
+.input-item {
+  margin-bottom: 12px;
+}
+.input-item label {
+  display: block;
+  font-size: 13px;
+  margin-bottom: 4px;
+}
+.input-item input, .input-item textarea {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #2a2a2a;
+  color: #fff;
+  border: 1px solid #444;
+  font-size: 14px;
+}
+.input-item textarea {
+  resize: vertical;
+}
+
+.field-note {
+  font-size: 11.5px;
+  color: #8d8d8d;
+  line-height: 1.45;
+  margin-top: 6px;
+}
+.field-note.warn {
+  color: #ffcf9e;
+  background: #2a1f14;
+  border: 1px solid #7a4a1e;
+  border-radius: 6px;
+  padding: 6px 8px;
+}
+
+.stats-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(72px, 1fr));
+  gap: 12px;
+  text-align: center;
+}
+.stat-block {
+  background: #2a2a2a;
+  border-radius: 8px;
+  padding: 10px 0;
+}
+.stat-label {
+  display: block;
+  font-size: 11px;
+  color: #aaa;
+  text-transform: uppercase;
+}
+.stat-number {
+  font-size: 22px;
+  font-weight: 600;
+  margin-top: 2px;
+}
+
+.quota-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin-top: 12px;
+  font-size: 12px;
+  color: #aaa;
+}
+.quota-row .maxed {
+  color: #f44336;
+  font-weight: 600;
+}
+
+.log-container {
+  max-height: 200px;
+  overflow-y: auto;
+  background: #0d0d0d;
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-family: 'Courier New', monospace;
+  font-size: 12px;
+  color: #ccc;
+}
+.log-entry {
+  padding: 2px 0;
+  border-bottom: 1px solid #222;
+}
+.log-entry .time {
+  color: #888;
+  margin-right: 8px;
+}
+.log-entry .action-like {
+  color: #ff6b6b;
+}
+.log-entry .action-follow {
+  color: #4ecdc4;
+}
+.log-entry .action-reel {
+  color: #ffd93d;
+}
+.log-entry .action-comment {
+  color: #c792ea;
+}
+
+.comment-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.comment-row input {
+  flex: 1;
+  min-width: 0;
+}
+.comment-remove {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+  background: #2a2a2a;
+  border: 1px solid #444;
+  color: #8d8d8d;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.comment-remove:hover {
+  color: #ff6b6b;
+  border-color: #ff6b6b;
+}
+
+.add-comment-btn {
+  width: 100%;
+  padding: 8px;
+  border-radius: 6px;
+  background: transparent;
+  border: 1px dashed #555;
+  color: #aaa;
+  font-size: 13px;
+  cursor: pointer;
+}
+.add-comment-btn:hover {
+  color: #fff;
+  border-color: #e6683c;
+}
+
+/* --- Account / paywall ---------------------------------------------------- */
+
+.account-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.account-email {
+  font-size: 13px;
+  color: #ddd;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tier-badge {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  background: #2a2a2a;
+  border: 1px solid #444;
+  color: #aaa;
+}
+.tier-badge.pro {
+  background: #1e2a18;
+  border-color: #4caf50;
+  color: #7fd07f;
+}
+
+.account-btn {
+  width: 100%;
+  padding: 9px;
+  margin-top: 6px;
+  border-radius: 6px;
+  background: #2a2a2a;
+  border: 1px solid #555;
+  color: #eee;
+  font-size: 13px;
+  cursor: pointer;
+}
+.account-btn:hover:not(:disabled) {
+  border-color: #e6683c;
+  color: #fff;
+}
+/* A disabled button here means a placeholder is still in the build, and its
+   label says so — so it has to read as unavailable rather than just dim. */
+.account-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.account-btn.upgrade {
+  background: linear-gradient(90deg, #d62976, #fa7e1e);
+  border-color: transparent;
+  color: #fff;
+  font-weight: 600;
+}
+.account-btn.subtle {
+  background: transparent;
+  border-color: #3a3a3a;
+  color: #8d8d8d;
+  font-size: 12px;
+}
+
+.account-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.tier-badge.unlocked {
+  background: linear-gradient(45deg, #10b981, #059669);
+  color: #fff;
+  padding: 3px 8px;
+  border-radius: 12px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+/* Advanced Pacing & Gap Controls */
+.input-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.action-card {
+  background: #252525;
+  border-radius: 8px;
+  padding: 12px;
+  margin-top: 10px;
+  border: 1px solid #333;
+}
+
+.gap-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #bbb;
+  margin-top: 8px;
+}
+
+.mini-input {
+  width: 50px;
+  padding: 4px 6px;
+  background: #181818;
+  border: 1px solid #444;
+  border-radius: 4px;
+  color: #fff;
+  font-size: 13px;
+  text-align: center;
+}
+
+.mini-input:focus {
+  border-color: #e6683c;
+  outline: none;
+}
+
+.checkbox-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 12px;
+  background: #18231c;
+  border: 1px solid #285437;
+  padding: 10px 12px;
+  border-radius: 8px;
+}
+
+.checkbox-label strong {
+  color: #92e6b2;
+  font-size: 13px;
+}
+
+.checkbox-label p {
+  margin-top: 2px;
+  color: #a0c2ab;
+  font-size: 11px;
+}
+
+/* Switch */
+.toggle-switch {
+  position: relative;
+  display: inline-block;
+  width: 44px;
+  height: 24px;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.toggle-switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.slider.round {
+  position: absolute;
+  cursor: pointer;
+  top: 0; left: 0; right: 0; bottom: 0;
+  background-color: #444;
+  transition: .2s;
+  border-radius: 24px;
+}
+
+.slider.round:before {
+  position: absolute;
+  content: "";
+  height: 18px;
+  width: 18px;
+  left: 3px;
+  bottom: 3px;
+  background-color: white;
+  transition: .2s;
+  border-radius: 50%;
+}
+
+input:checked + .slider.round {
+  background: linear-gradient(45deg, #10b981, #059669);
+}
+
+input:checked + .slider.round:before {
+  transform: translateX(20px);
+}
+
+.section-header-flex {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.count-badge {
+  background: #333;
+  color: #ddd;
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 10px;
+}
+
+.button-bar {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.account-btn.secondary {
+  background: #2a2a2a;
+  border: 1px solid #444;
+  color: #eee;
+  padding: 8px 12px;
+  font-size: 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.account-btn.secondary:hover {
+  background: #383838;
+  border-color: #666;
+  color: #fff;
+}
+
+.field-note.highlight {
+  background: #1f2a38;
+  border: 1px solid #2a4365;
+  color: #90cdf4;
+  padding: 8px 10px;
+  border-radius: 6px;
+  margin-top: 8px;
+}
+
+.action-save {
+  color: #f6ad55 !important;
+}
+
+.stats-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+
+/* Session Timer Card Styles */
+.timer-box {
+  background: linear-gradient(135deg, #1a271f, #1e1e1e);
+  border: 1px solid #285437;
+}
+
+.timer-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.countdown-badge {
+  font-size: 16px;
+  font-weight: 800;
+  color: #10b981;
+  background: rgba(16, 185, 129, 0.15);
+  border: 1px solid #10b981;
+  padding: 4px 10px;
+  border-radius: 8px;
+  letter-spacing: 1px;
+}
+
+.session-presets {
+  display: flex;
+  gap: 8px;
+  margin: 10px 0;
+  flex-wrap: wrap;
+}
+
+.preset-btn {
+  background: #2a2a2a;
+  border: 1px solid #444;
+  color: #ddd;
+  padding: 6px 14px;
+  border-radius: 20px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.preset-btn:hover {
+  background: #3a3a3a;
+  border-color: #666;
+  color: #fff;
+}
+
+.preset-btn.active {
+  background: linear-gradient(45deg, #10b981, #059669);
+  border-color: transparent;
+  color: #fff;
+}
+
+.custom-timer-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 13px;
+}

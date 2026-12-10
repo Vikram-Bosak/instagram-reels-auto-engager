@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>Reels Auto-Engager Panel</title>
+  <link rel="stylesheet" href="panel.css">
+</head>
+<body>
+  <div class="panel-container">
+    <header>
+      <h1>📱 Reels Auto-Engager</h1>
+      <div class="status-badge" id="statusBadge">Stopped</div>
+    </header>
+
+    <div class="controls">
+      <button id="masterToggle" class="master-btn">Start</button>
+    </div>
+    <div id="hint" class="hint" hidden></div>
+
+    <!-- Session Timer Card -->
+    <div class="settings-group timer-box">
+      <div class="timer-header">
+        <h2>⏱️ सेशन टाइमर (Session Timer)</h2>
+        <span class="countdown-badge" id="countdownBadge">15:00</span>
+      </div>
+      <p class="field-note">समय पूरा होते ही ऑटोमेशन स्वतः पूरी तरह बंद हो जाएगा।</p>
+      <div class="session-presets">
+        <button type="button" class="preset-btn active" data-mins="15">15 Min</button>
+        <button type="button" class="preset-btn" data-mins="20">20 Min</button>
+        <button type="button" class="preset-btn" data-mins="30">30 Min</button>
+        <button type="button" class="preset-btn" data-mins="45">45 Min</button>
+        <button type="button" class="preset-btn" data-mins="60">60 Min</button>
+      </div>
+      <div class="custom-timer-row">
+        <label>कस्टम समय (मिनट):</label>
+        <input type="number" id="sessionDuration" value="15" min="1" max="240" class="mini-input">
+        <span style="font-size: 12px; color: #aaa;">मिनट</span>
+      </div>
+      <div class="field-note highlight" id="timerInfoText">
+        एक बार स्टार्ट करने पर यह ठीक 15 मिनट चलेगा और अपने आप बंद हो जाएगा।
+      </div>
+    </div>
+
+    <!-- Human Watch Pacing Section -->
+    <div class="settings-group">
+      <h2>⏱️ Human Watch Time & Pacing</h2>
+      <p class="field-note">स्वाभाविक इंसान की तरह प्रत्येक रील का कुछ प्रतिशत (उदा. 25% - 80%) देखने के बाद ही स्वाइप अप किया जाएगा।</p>
+      
+      <div class="slider-item">
+        <label>Minimum Watch %: <span id="minWatchVal">25%</span></label>
+        <input type="range" id="minWatchPercent" min="15" max="50" value="25" step="5">
+      </div>
+      <div class="slider-item">
+        <label>Maximum Watch %: <span id="maxWatchVal">80%</span></label>
+        <input type="range" id="maxWatchPercent" min="50" max="95" value="80" step="5">
+      </div>
+      <div class="field-note highlight" id="watchSummary">
+        प्रत्येक रील को रैंडमली 25% से 80% देखकर स्वाइप किया जाएगा।
+      </div>
+    </div>
+
+    <!-- Engagement & Realistic Action Gaps -->
+    <div class="settings-group">
+      <h2>🎯 Engagement & Human Gaps</h2>
+      <p class="field-note">हर वीडियो पर एक्शन नहीं होगा। रील्स के बीच रैंडम गैप रहेगा ताकि इंस्टाग्राम डिटेक्शन से सुरक्षित रहें।</p>
+
+      <!-- Separate Actions Toggle -->
+      <div class="checkbox-item">
+        <label class="toggle-switch">
+          <input type="checkbox" id="separateActions" checked>
+          <span class="slider round"></span>
+        </label>
+        <div class="checkbox-label">
+          <strong>Separate Actions (एक रील पर केवल एक मुख्य एक्शन)</strong>
+          <p class="field-note">यदि लाइक होगा तो सेव नहीं, सेव होगा तो लाइक नहीं (इंसानी बिहेवियर)।</p>
+        </div>
+      </div>
+
+      <!-- Like Settings -->
+      <div class="action-card">
+        <div class="slider-item">
+          <label>❤️ Like Probability: <span id="likeProbVal">60%</span></label>
+          <input type="range" id="likeProb" min="0" max="100" value="60">
+        </div>
+        <div class="gap-row">
+          <span>Gap: प्रत्येक </span>
+          <input type="number" id="likeMinGap" value="3" min="1" max="20" class="mini-input">
+          <span> से </span>
+          <input type="number" id="likeMaxGap" value="8" min="1" max="30" class="mini-input">
+          <span> रील्स के बाद</span>
+        </div>
+      </div>
+
+      <!-- Save (Bookmark) Settings -->
+      <div class="action-card">
+        <div class="slider-item">
+          <label>🔖 Save / Bookmark Probability: <span id="saveProbVal">25%</span></label>
+          <input type="range" id="saveProb" min="0" max="100" value="25">
+        </div>
+        <div class="gap-row">
+          <span>Gap: प्रत्येक </span>
+          <input type="number" id="saveMinGap" value="5" min="1" max="30" class="mini-input">
+          <span> से </span>
+          <input type="number" id="saveMaxGap" value="12" min="1" max="50" class="mini-input">
+          <span> रील्स के बाद</span>
+        </div>
+      </div>
+
+      <!-- Follow Settings -->
+      <div class="action-card">
+        <div class="slider-item">
+          <label>➕ Follow Probability: <span id="followProbVal">15%</span></label>
+          <input type="range" id="followProb" min="0" max="100" value="15">
+        </div>
+        <div class="gap-row">
+          <span>Gap: प्रत्येक </span>
+          <input type="number" id="followMinGap" value="8" min="1" max="40" class="mini-input">
+          <span> से </span>
+          <input type="number" id="followMaxGap" value="25" min="1" max="60" class="mini-input">
+          <span> रील्स के बाद</span>
+        </div>
+      </div>
+
+      <!-- Comment Settings -->
+      <div class="action-card">
+        <div class="slider-item">
+          <label>💬 Comment Probability: <span id="commentProbVal">10%</span></label>
+          <input type="range" id="commentProb" min="0" max="100" value="10">
+        </div>
+        <div class="gap-row">
+          <span>Gap: प्रत्येक </span>
+          <input type="number" id="commentMinGap" value="10" min="1" max="50" class="mini-input">
+          <span> से </span>
+          <input type="number" id="commentMaxGap" value="30" min="1" max="80" class="mini-input">
+          <span> रील्स के बाद</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Safety Hourly Limits -->
+    <div class="settings-group">
+      <h2>🛡️ Safety Limits (प्रति घंटे अधिकतम)</h2>
+      <div class="input-grid">
+        <div class="input-item">
+          <label>Max Likes / hr</label>
+          <input type="number" id="likeHourlyMax" value="100" min="0" step="1">
+        </div>
+        <div class="input-item">
+          <label>Max Saves / hr</label>
+          <input type="number" id="saveHourlyMax" value="40" min="0" step="1">
+        </div>
+        <div class="input-item">
+          <label>Max Follows / hr</label>
+          <input type="number" id="followHourlyMax" value="15" min="0" step="1">
+        </div>
+        <div class="input-item">
+          <label>Max Comments / hr</label>
+          <input type="number" id="commentHourlyMax" value="30" min="0" step="1">
+        </div>
+      </div>
+    </div>
+
+    <!-- Filters Section -->
+    <div class="settings-group">
+      <h2>🚫 Filters</h2>
+      <div class="input-item">
+        <label>Blacklist Keywords (कॉमा से अलग करें)</label>
+        <textarea id="blacklist" rows="2" placeholder="e.g. sponsored, ad, promo, crypto"></textarea>
+      </div>
+    </div>
+
+    <!-- Comments & CSV Upload Section -->
+    <div class="settings-group">
+      <div class="section-header-flex">
+        <h2>💬 Comments Management</h2>
+        <span class="count-badge" id="commentCountBadge">0 comments</span>
+      </div>
+      <p class="field-note">सामान्य इंसानी कमेंट्स पहले से लोड हैं। आप अपनी CSV/TXT फ़ाइल से भी कमेंट्स अपलोड कर सकते हैं।</p>
+
+      <div class="button-bar">
+        <input type="file" id="commentFileInput" accept=".csv,.txt" style="display:none">
+        <button type="button" id="uploadCsvBtn" class="account-btn secondary">📁 Upload CSV / TXT</button>
+        <button type="button" id="loadPrebuiltBtn" class="account-btn secondary">✨ Load Prebuilt Comments</button>
+        <button type="button" id="exportCommentsBtn" class="account-btn subtle">📥 Export</button>
+      </div>
+
+      <div class="input-item" style="margin-top: 12px;">
+        <label>कमेंट्स सूची (रैंडमली चुनी जाएगी):</label>
+        <div id="commentList"></div>
+        <button type="button" id="addCommentBtn" class="add-comment-btn">+ Add comment</button>
+        <p class="field-note" id="commentNote"></p>
+      </div>
+    </div>
+
+    <!-- Session Stats -->
+    <div class="stats-group">
+      <h2>📊 Session Stats</h2>
+      <div class="stats-grid">
+        <div class="stat-block">
+          <span class="stat-label">Reels</span>
+          <span class="stat-number" id="panelWatched">0</span>
+        </div>
+        <div class="stat-block">
+          <span class="stat-label">Liked</span>
+          <span class="stat-number" id="panelLiked">0</span>
+        </div>
+        <div class="stat-block">
+          <span class="stat-label">Saved</span>
+          <span class="stat-number" id="panelSaved">0</span>
+        </div>
+        <div class="stat-block">
+          <span class="stat-label">Followed</span>
+          <span class="stat-number" id="panelFollowed">0</span>
+        </div>
+        <div class="stat-block">
+          <span class="stat-label">Commented</span>
+          <span class="stat-number" id="panelCommented">0</span>
+        </div>
+        <div class="stat-block">
+          <span class="stat-label">Remaining</span>
+          <span class="stat-number" id="sessionTime" style="color:#10b981;">15:00</span>
+        </div>
+      </div>
+      <div class="quota-row">
+        <span id="likeQuota">Likes this hour: 0 / 100</span>
+        <span id="saveQuota">Saves this hour: 0 / 40</span>
+        <span id="followQuota">Follows this hour: 0 / 15</span>
+        <span id="commentQuota">Comments this hour: 0 / 30</span>
+      </div>
+    </div>
+
+    <!-- Action Log -->
+    <div class="log-group">
+      <h2>📝 Action Log</h2>
+      <div id="actionLog" class="log-container"></div>
+    </div>
+  </div>
+  <script src="panel.js"></script>
+</body>
+</html>

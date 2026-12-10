@@ -1,0 +1,1401 @@
+// Content script – runs on Instagram, automates Reels watching, pacing, liking, saving, following, and commenting
+
+(function() {
+  'use strict';
+
+  if (window.__igAutoEngagerLoaded) {
+    console.log('[Instagram Reels Auto-Engager] Already loaded in this tab.');
+    return;
+  }
+  window.__igAutoEngagerLoaded = true;
+  console.log('[Instagram Reels Auto-Engager] Content script initialized.');
+
+  let isRunning = false;
+  let isPaused = false;
+  let runToken = 0;
+  let loopTimeout = null;
+  let activeSleepResolve = null;
+  let reelCount = 0;
+  let sessionStartedAt = null;
+  let sessionEndAt = null;
+  let cachedSettings = null;
+
+  // Realistic human pacing and action gap counters
+  let reelsSinceLike = 0;
+  let nextLikeGap = 3;
+  let reelsSinceSave = 0;
+  let nextSaveGap = 5;
+  let reelsSinceFollow = 0;
+  let nextFollowGap = 8;
+  let reelsSinceComment = 0;
+  let nextCommentGap = 10;
+
+  const sessionCounts = { reels: 0, liked: 0, saved: 0, followed: 0, commented: 0 };
+
+  const DEFAULTS = {
+    sessionDuration: 15, // minutes
+    minWatchPercent: 25,
+    maxWatchPercent: 80,
+    scrollMin: 4000,
+    scrollMax: 9000,
+    likeProbability: 0.6,
+    likeMinGap: 3,
+    likeMaxGap: 8,
+    saveProbability: 0.25,
+    saveMinGap: 5,
+    saveMaxGap: 12,
+    followProbability: 0.15,
+    followMinGap: 8,
+    followMaxGap: 25,
+    commentProbability: 0.1,
+    commentMinGap: 10,
+    commentMaxGap: 30,
+    separateActions: true,
+    likeHourlyMax: 100,
+    saveHourlyMax: 40,
+    followHourlyMax: 15,
+    commentHourlyMax: 30,
+    blacklist: [],
+    commentTexts: []
+  };
+
+  function numOr(val, fallback) {
+    const n = Number(val);
+    return Number.isFinite(n) ? n : fallback;
+  }
+
+  function normalizeSettings(raw) {
+    const merged = { ...DEFAULTS, ...(raw || {}) };
+    merged.sessionDuration = Math.max(1, numOr(merged.sessionDuration, 15));
+    merged.minWatchPercent = Math.max(5, Math.min(95, numOr(merged.minWatchPercent, 25)));
+    merged.maxWatchPercent = Math.max(merged.minWatchPercent, Math.min(100, numOr(merged.maxWatchPercent, 80)));
+
+    merged.likeProbability = Math.max(0, Math.min(1, numOr(merged.likeProbability, 0.6)));
+    merged.saveProbability = Math.max(0, Math.min(1, numOr(merged.saveProbability, 0.25)));
+    merged.followProbability = Math.max(0, Math.min(1, numOr(merged.followProbability, 0.15)));
+    merged.commentProbability = Math.max(0, Math.min(1, numOr(merged.commentProbability, 0.1)));
+
+    const fixPair = (minVal, maxVal, defMin, defMax) => {
+      const a = Math.max(1, Math.round(numOr(minVal, defMin)));
+      const b = Math.max(1, Math.round(numOr(maxVal, defMax)));
+      return [Math.min(a, b), Math.max(a, b)];
+    };
+    [merged.likeMinGap, merged.likeMaxGap] = fixPair(merged.likeMinGap, merged.likeMaxGap, 3, 8);
+    [merged.saveMinGap, merged.saveMaxGap] = fixPair(merged.saveMinGap, merged.saveMaxGap, 5, 12);
+    [merged.followMinGap, merged.followMaxGap] = fixPair(merged.followMinGap, merged.followMaxGap, 8, 25);
+    [merged.commentMinGap, merged.commentMaxGap] = fixPair(merged.commentMinGap, merged.commentMaxGap, 10, 30);
+
+    merged.separateActions = merged.separateActions !== false;
+    merged.blacklist = Array.isArray(merged.blacklist)
+      ? merged.blacklist.map(s => String(s).trim().toLowerCase()).filter(Boolean)
+      : [];
+    merged.commentTexts = Array.isArray(merged.commentTexts)
+      ? merged.commentTexts.map(s => String(s).trim()).filter(Boolean)
+      : [];
+    return merged;
+  }
+
+  async function getSettings() {
+    try {
+      const result = await chrome.storage.local.get('ig_auto_settings');
+      cachedSettings = normalizeSettings(result.ig_auto_settings);
+      return cachedSettings;
+    } catch (e) {
+      cachedSettings = normalizeSettings(cachedSettings);
+      return cachedSettings;
+    }
+  }
+
+  async function getState() {
+    try {
+      const result = await chrome.storage.local.get('ig_auto_state');
+      return result.ig_auto_state || { isRunning: false };
+    } catch (e) {
+      return { isRunning: false };
+    }
+  }
+
+  async function sendLog(action, detail) {
+    try {
+      await chrome.runtime.sendMessage({ type: 'LOG_EVENT', action, detail });
+    } catch (e) {}
+  }
+
+  async function sendAction(action, detail) {
+    try {
+      return await chrome.runtime.sendMessage({ type: 'ACTION_TAKEN', action, detail });
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async function reserveSlot(action) {
+    try {
+      const response = await chrome.runtime.sendMessage({ type: 'CAN_ACT', action });
+      return response || { allowed: true };
+    } catch (e) {
+      return { allowed: true };
+    }
+  }
+
+  async function releaseAct(action) {
+    try {
+      await chrome.runtime.sendMessage({ type: 'RELEASE_ACT', action });
+    } catch (e) {}
+  }
+
+  async function requestStop(reason, isBlocked = false) {
+    stop();
+    hudSetStatus(`Stopped — ${reason || 'complete'}`, 'stopped');
+    try {
+      await chrome.runtime.sendMessage({
+        type: isBlocked ? 'ACTION_BLOCKED_DETECTED' : 'REQUEST_STOP',
+        reason: reason || 'stopped'
+      });
+    } catch (e) {}
+  }
+
+  // --- FLOATING IN-PAGE HUD ---
+  let hudContainer = null;
+  let hudEls = {};
+
+  function ensureHud() {
+    if (hudContainer && document.body && document.body.contains(hudContainer)) return;
+    if (!document.body) return;
+    try {
+      hudContainer = document.createElement('div');
+      hudContainer.id = 'ig-auto-engager-hud';
+      Object.assign(hudContainer.style, {
+        position: 'fixed',
+        bottom: '20px',
+        left: '20px',
+        zIndex: '999999',
+        backgroundColor: 'rgba(20, 20, 20, 0.95)',
+        backdropFilter: 'blur(10px)',
+        border: '1px solid rgba(255, 255, 255, 0.15)',
+        borderRadius: '12px',
+        padding: '12px 16px',
+        color: '#fff',
+        fontFamily: '-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif',
+        fontSize: '12px',
+        boxShadow: '0 8px 32px rgba(0,0,0,0.5)',
+        minWidth: '230px',
+        pointerEvents: 'none',
+        transition: 'transform 0.2s ease'
+      });
+
+      hudContainer.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; border-bottom:1px solid #333; padding-bottom:6px;">
+          <strong style="background: linear-gradient(45deg, #f09433, #dc2743); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">📱 Reels Engager</strong>
+          <span id="hudTimer" style="font-size:11px; color:#10b981; font-weight:700;">--:--</span>
+        </div>
+        <div style="font-size:11px; margin-bottom:6px; color:#bbb;" id="hudStatus">Status: Idle</div>
+        <div style="display:grid; grid-template-columns: repeat(5, 1fr); gap:6px; text-align:center; font-size:10px; margin-bottom:6px;">
+          <div><div style="font-weight:700; font-size:13px;" id="hudReels">0</div>Reels</div>
+          <div><div style="font-weight:700; font-size:13px; color:#ff4b4b;" id="hudLiked">0</div>Like</div>
+          <div><div style="font-weight:700; font-size:13px; color:#f6ad55;" id="hudSaved">0</div>Save</div>
+          <div><div style="font-weight:700; font-size:13px; color:#3b82f6;" id="hudFollowed">0</div>Follow</div>
+          <div><div style="font-weight:700; font-size:13px; color:#10b981;" id="hudCommented">0</div>Cmnt</div>
+        </div>
+        <div style="font-size:10px; color:#888; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:220px;" id="hudLog">Ready</div>
+      `;
+
+      document.body.appendChild(hudContainer);
+      hudEls.status = hudContainer.querySelector('#hudStatus');
+      hudEls.timer = hudContainer.querySelector('#hudTimer');
+      hudEls.reels = hudContainer.querySelector('#hudReels');
+      hudEls.liked = hudContainer.querySelector('#hudLiked');
+      hudEls.saved = hudContainer.querySelector('#hudSaved');
+      hudEls.followed = hudContainer.querySelector('#hudFollowed');
+      hudEls.commented = hudContainer.querySelector('#hudCommented');
+      hudEls.log = hudContainer.querySelector('#hudLog');
+    } catch (e) {}
+  }
+
+  function hudSetStatus(text, tone) {
+    ensureHud();
+    if (hudEls.status) {
+      hudEls.status.textContent = text;
+      hudEls.status.style.color = tone === 'running' ? '#10b981' : (tone === 'stopped' ? '#ef4444' : '#bbb');
+    }
+    console.log(`[Reels Auto-Engager] Status: ${text}`);
+  }
+
+  function hudLog(kind, text) {
+    ensureHud();
+    if (hudEls.log) hudEls.log.textContent = `[${kind.toUpperCase()}] ${text}`;
+    if (hudEls.reels) hudEls.reels.textContent = sessionCounts.reels;
+    if (hudEls.liked) hudEls.liked.textContent = sessionCounts.liked;
+    if (hudEls.saved) hudEls.saved.textContent = sessionCounts.saved;
+    if (hudEls.followed) hudEls.followed.textContent = sessionCounts.followed;
+    if (hudEls.commented) hudEls.commented.textContent = sessionCounts.commented;
+    console.log(`[Reels Auto-Engager ${kind}] ${text}`);
+  }
+
+  function updateHudTimer() {
+    if (!isRunning || !sessionEndAt) {
+      if (hudEls.timer) hudEls.timer.textContent = '--:--';
+      return;
+    }
+    const remaining = Math.max(0, Math.floor((sessionEndAt - Date.now()) / 1000));
+    const mins = String(Math.floor(remaining / 60)).padStart(2, '0');
+    const secs = String(remaining % 60).padStart(2, '0');
+    if (hudEls.timer) hudEls.timer.textContent = `${mins}:${secs}`;
+
+    if (remaining <= 0 && isRunning) {
+      const minsDone = cachedSettings ? cachedSettings.sessionDuration : 15;
+      console.log('[Reels Auto-Engager] Timer reached 00:00! Auto-stopping session.');
+      requestStop(`Session timer finished (${minsDone}m complete)`);
+    }
+  }
+  setInterval(updateHudTimer, 1000);
+
+  function isOnReelsPage() {
+    const path = window.location.pathname;
+    return path.includes('/reel') || path === '/' || path.includes('/explore') || !!findVisibleVideo();
+  }
+
+  function randomDelay(min, max) {
+    const lo = Math.min(min, max);
+    const hi = Math.max(min, max);
+    return Math.floor(Math.random() * (hi - lo + 1)) + lo;
+  }
+
+  function wait(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+  }
+
+  function waitWithToken(ms, token) {
+    return new Promise(resolve => {
+      if (!isRunning || token !== runToken) {
+        resolve(false);
+        return;
+      }
+      const finish = (ok) => {
+        if (activeSleepResolve === onCancel) activeSleepResolve = null;
+        resolve(ok);
+      };
+      const timer = setTimeout(() => finish(isRunning && token === runToken), ms);
+      const onCancel = () => {
+        clearTimeout(timer);
+        finish(false);
+      };
+      activeSleepResolve = onCancel;
+    });
+  }
+
+  function isAlive(token) {
+    return isRunning && !isPaused && token === runToken;
+  }
+
+  // --- SAFETY / ACTION BLOCKED DETECTION ---
+  function detectActionBlocked() {
+    const path = window.location.pathname.toLowerCase();
+    if (path.includes('/challenge') || path.includes('/accounts/suspended') || path.includes('/accounts/login')) {
+      return `Safety redirect detected (${path})`;
+    }
+    const blockPhrases = [
+      'action blocked',
+      'try again later',
+      'we restrict certain activity',
+      'suspicious activity',
+      "confirm you're human",
+      'confirm you are human',
+      'help us confirm',
+      'unusual activity'
+    ];
+    const dialogs = document.querySelectorAll('div[role="dialog"], div[role="alertdialog"]');
+    for (const dlg of dialogs) {
+      if (!isElementVisible(dlg)) continue;
+      const txt = (dlg.innerText || '').toLowerCase();
+      for (const phrase of blockPhrases) {
+        if (txt.includes(phrase)) {
+          return `Instagram safety prompt detected ("${phrase}")`;
+        }
+      }
+    }
+    return null;
+  }
+
+  // --- NATURAL SYNTHETIC CLICK ---
+  function syntheticClick(el) {
+    if (!el) return false;
+    const target = el.closest('button, [role="button"]') || el;
+    const rect = target.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+
+    const clientX = rect.left + rect.width / 2;
+    const clientY = rect.top + rect.height / 2;
+
+    const pointerOpts = {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      view: window,
+      pointerId: 1,
+      pointerType: 'mouse',
+      isPrimary: true,
+      button: 0,
+      buttons: 1,
+      clientX,
+      clientY,
+      screenX: clientX,
+      screenY: clientY
+    };
+    const mouseOpts = {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      view: window,
+      button: 0,
+      buttons: 1,
+      clientX,
+      clientY,
+      screenX: clientX,
+      screenY: clientY
+    };
+
+    target.dispatchEvent(new PointerEvent('pointerover', pointerOpts));
+    target.dispatchEvent(new PointerEvent('pointerdown', pointerOpts));
+    target.dispatchEvent(new MouseEvent('mousedown', mouseOpts));
+    target.dispatchEvent(new PointerEvent('pointerup', { ...pointerOpts, buttons: 0 }));
+    target.dispatchEvent(new MouseEvent('mouseup', { ...mouseOpts, buttons: 0 }));
+    target.click();
+    return true;
+  }
+
+  // --- VISIBILITY & DOM HELPERS ---
+  function isElementVisible(el) {
+    if (!el || !el.isConnected) return false;
+    if (hudContainer && (el === hudContainer || hudContainer.contains(el))) return false;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 1 || rect.height <= 1) return false;
+    if (rect.bottom <= 0 || rect.top >= window.innerHeight) return false;
+    if (rect.right <= 0 || rect.left >= window.innerWidth) return false;
+    const style = getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) === 0) {
+      return false;
+    }
+    return true;
+  }
+
+  function getSvgLabels(el) {
+    const labels = [];
+    const push = (s) => {
+      if (s && typeof s === 'string') {
+        const clean = s.trim().toLowerCase();
+        if (clean) labels.push(clean);
+      }
+    };
+    if (!el) return labels;
+    push(el.getAttribute && el.getAttribute('aria-label'));
+    if (el.tagName && el.tagName.toLowerCase() === 'svg') {
+      const title = el.querySelector('title');
+      if (title) push(title.textContent);
+    }
+    if (el.querySelectorAll) {
+      for (const svg of el.querySelectorAll('svg')) {
+        push(svg.getAttribute('aria-label'));
+        const title = svg.querySelector('title');
+        if (title) push(title.textContent);
+      }
+    }
+    return labels;
+  }
+
+  function isLargeIcon(el) {
+    const svg = el.tagName && el.tagName.toLowerCase() === 'svg' ? el : el.querySelector && el.querySelector('svg');
+    if (!svg) return true;
+    const rect = svg.getBoundingClientRect();
+    // Ignore tiny 12x12 comment-like hearts; reel action icons are >= 16px
+    return rect.width >= 16 && rect.height >= 16;
+  }
+
+  function findVisibleVideo() {
+    const videos = Array.from(document.querySelectorAll('video'));
+    if (!videos.length) return null;
+    const vh = window.innerHeight;
+    const vw = window.innerWidth;
+    let best = null;
+    let bestScore = -1;
+
+    for (const v of videos) {
+      const rect = v.getBoundingClientRect();
+      const visH = Math.max(0, Math.min(rect.bottom, vh) - Math.max(rect.top, 0));
+      const visW = Math.max(0, Math.min(rect.right, vw) - Math.max(rect.left, 0));
+      const area = visH * visW;
+      if (area <= 0) continue;
+      // Prefer video with largest visible area, slight bonus if actively playing
+      const score = area + (!v.paused && v.readyState >= 2 ? 5000 : 0);
+      if (score > bestScore) {
+        bestScore = score;
+        best = v;
+      }
+    }
+    return best;
+  }
+
+  function hasAnyActionIcon(node) {
+    if (!node) return false;
+    for (const svg of node.querySelectorAll('svg')) {
+      const labels = getSvgLabels(svg);
+      for (const l of labels) {
+        if (
+          l === 'like' || l === 'unlike' || l === 'comment' ||
+          l.includes('पसंद') || l.includes('टिप्पणी') ||
+          l === 'me gusta' || l === 'curtir' || l === "j'aime"
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function getActiveReelContainer(video) {
+    const v = video || findVisibleVideo();
+    if (!v) {
+      return document.querySelector('article[role="presentation"]') || document.querySelector('main') || document.body;
+    }
+
+    let node = v.parentElement;
+    let bestSingleVideo = v.parentElement;
+    let bestWithActions = null;
+
+    for (let i = 0; i < 24 && node && node !== document.body && node !== document.documentElement; i++) {
+      if (node.tagName === 'NAV' || node.querySelector('nav')) {
+        break;
+      }
+      const videoCount = node.querySelectorAll('video').length;
+      if (videoCount > 1) {
+        break; // Reached multi-reel feed wrapper
+      }
+      bestSingleVideo = node;
+      if (hasAnyActionIcon(node)) {
+        if (!bestWithActions) {
+          bestWithActions = node;
+        } else {
+          // Allow climbing one or two levels if still single-video and not MAIN,
+          // in case Save or Follow sits in a sibling column of the same reel card.
+          const rect = node.getBoundingClientRect();
+          if (node.tagName !== 'MAIN' && rect.height <= window.innerHeight * 1.25) {
+            bestWithActions = node;
+          }
+        }
+      }
+      if (node.tagName === 'MAIN' || node.tagName === 'ARTICLE') break;
+      node = node.parentElement;
+    }
+
+    return bestWithActions || bestSingleVideo || document.querySelector('main') || document.body;
+  }
+
+  function getReelText(container) {
+    if (!container) return '';
+    return (container.innerText || '').toLowerCase();
+  }
+
+  function pickClosestVisibleButton(candidates, video) {
+    const valid = candidates.filter(btn => {
+      if (!btn || !isElementVisible(btn)) return false;
+      if (btn.closest('nav')) return false;
+      if (btn.closest('div[role="dialog"]') && !video?.closest('div[role="dialog"]')) return false;
+      return true;
+    });
+    if (!valid.length) return null;
+    if (!video) return valid[0];
+
+    const vRect = video.getBoundingClientRect();
+    const vCenterY = (vRect.top + vRect.bottom) / 2;
+    let best = null;
+    let bestDist = Infinity;
+    for (const btn of valid) {
+      const bRect = btn.getBoundingClientRect();
+      // Must overlap roughly with the active reel's vertical band
+      if (bRect.bottom < vRect.top - 120 || bRect.top > vRect.bottom + 120) continue;
+      const bCenterY = (bRect.top + bRect.bottom) / 2;
+      const dist = Math.abs(bCenterY - vCenterY);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = btn;
+      }
+    }
+    return best || valid[0];
+  }
+
+  function searchButtonWithFallback(container, video, finderInRoot) {
+    if (container) {
+      const inContainer = finderInRoot(container, video);
+      if (inContainer) return inContainer;
+    }
+    const fallbackRoot = document.querySelector('main') || document.body;
+    if (fallbackRoot && fallbackRoot !== container) {
+      return finderInRoot(fallbackRoot, video);
+    }
+    return null;
+  }
+
+  // --- ACTION BUTTON FINDERS ---
+  const LIKE_LABELS = new Set([
+    'like', 'unlike', 'me gusta', 'ya no me gusta', 'curtir', 'não curtir',
+    "j'aime", "je n'aime plus", 'je n’aime plus', 'gefällt mir', 'gefällt mir nicht mehr',
+    'mi piace', 'non mi piace più', 'पसंद करें', 'पसंद', 'पसंद निकालें', 'पसंद हटाएं',
+    'beğen', 'beğenmekten vazgeç', 'нравится', 'не нравится', 'いいね！'
+  ]);
+  const UNLIKE_LABELS = new Set([
+    'unlike', 'ya no me gusta', 'não curtir', "je n'aime plus", 'je n’aime plus',
+    'gefällt mir nicht mehr', 'non mi piace più', 'पसंद निकालें', 'पसंद हटाएं',
+    'beğenmekten vazgeç', 'не нравится'
+  ]);
+
+  function findLikeButton(container, video) {
+    return searchButtonWithFallback(container, video, (root, vid) => {
+      const matches = [];
+      for (const el of root.querySelectorAll('button, [role="button"]')) {
+        if (!isElementVisible(el) || !isLargeIcon(el)) continue;
+        const labels = getSvgLabels(el);
+        if (labels.some(l => LIKE_LABELS.has(l))) {
+          matches.push(el);
+          continue;
+        }
+        // SVG Heart path fallback
+        for (const path of el.querySelectorAll('svg path')) {
+          const d = path.getAttribute('d') || '';
+          if (d.includes('M16.792') || d.includes('34.6 6.1') || d.includes('34.6 3.1') || d.includes('12 21.35')) {
+            matches.push(el);
+            break;
+          }
+        }
+      }
+      return pickClosestVisibleButton(matches, vid);
+    });
+  }
+
+  function isAlreadyLiked(likeBtn) {
+    if (!likeBtn) return false;
+    const labels = getSvgLabels(likeBtn);
+    if (labels.some(l => UNLIKE_LABELS.has(l))) return true;
+
+    for (const svgEl of likeBtn.querySelectorAll('svg, svg path')) {
+      const fill = (svgEl.getAttribute('fill') || svgEl.style.fill || '').toLowerCase();
+      const color = (svgEl.getAttribute('color') || getComputedStyle(svgEl).color || '').toLowerCase();
+      if (
+        fill.includes('rgb(255, 48, 64)') || fill.includes('#ff3040') ||
+        fill.includes('rgb(237, 73, 86)') || fill.includes('#ed4956') ||
+        color.includes('rgb(255, 48, 64)') || color.includes('rgb(237, 73, 86)')
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  const SAVE_LABELS = new Set([
+    'save', 'saved', 'remove', 'add to saved', 'remove from saved',
+    'guardar', 'eliminar', 'salvar', 'remover', 'enregistrer', 'supprimer',
+    'speichern', 'entfernen', 'salva', 'rimuovi',
+    'सहेजें', 'सेव करें', 'सहेजा गया', 'हटाएं',
+    'kaydet', 'kaldır', 'сохранить', 'удалить', '保存'
+  ]);
+  const SAVED_LABELS = new Set([
+    'saved', 'remove', 'remove from saved', 'eliminar', 'remover', 'supprimer',
+    'entfernen', 'rimuovi', 'सहेजा गया', 'हटाएं', 'kaldır', 'удалить'
+  ]);
+
+  function findSaveButton(container, video) {
+    return searchButtonWithFallback(container, video, (root, vid) => {
+      const matches = [];
+      for (const el of root.querySelectorAll('button, [role="button"]')) {
+        if (!isElementVisible(el) || !isLargeIcon(el)) continue;
+        const labels = getSvgLabels(el);
+        const isBookmarkSvg = Array.from(el.querySelectorAll('svg path, svg polygon')).some(node => {
+          const d = node.getAttribute('d') || node.getAttribute('points') || '';
+          return d.includes('20 21') || d.includes('12 13.44') || d.includes('M20 22') || d.includes('M19 21') || d.includes('M18 21');
+        });
+        // Match bookmark SVG unconditionally or explicit save/saved labels
+        if (isBookmarkSvg || labels.some(l => SAVE_LABELS.has(l) && l !== 'remove')) {
+          matches.push(el);
+        }
+      }
+      return pickClosestVisibleButton(matches, vid);
+    });
+  }
+
+  function isAlreadySaved(saveBtn) {
+    if (!saveBtn) return false;
+    const labels = getSvgLabels(saveBtn);
+    if (labels.some(l => SAVED_LABELS.has(l))) return true;
+    // Unsaved uses <polygon fill="none">; saved uses filled <path>
+    const filledBookmarkPath = saveBtn.querySelector('svg path[d*="M20 22"]');
+    if (filledBookmarkPath) {
+      const fill = (filledBookmarkPath.getAttribute('fill') || '').toLowerCase();
+      if (fill !== 'none') return true;
+    }
+    return false;
+  }
+
+  const FOLLOW_EXACT_TEXTS = new Set([
+    'follow', 'फ़ॉलो करें', 'फ़ॉलो', 'seguir', 'suivre', 'folgen', 'segui', 'takip et', 'подписаться', 'フォローする'
+  ]);
+
+  function findFollowButton(container, video) {
+    return searchButtonWithFallback(container, video, (root, vid) => {
+      const matches = [];
+      for (const btn of root.querySelectorAll('button, [role="button"]')) {
+        if (!isElementVisible(btn)) continue;
+        // Skip wrapper elements that contain nested buttons
+        if (btn.querySelector('button, [role="button"]')) continue;
+        const text = (btn.innerText || btn.textContent || '').trim().toLowerCase();
+        if (FOLLOW_EXACT_TEXTS.has(text)) {
+          matches.push(btn);
+        }
+      }
+      return pickClosestVisibleButton(matches, vid);
+    });
+  }
+
+  const COMMENT_LABELS = new Set([
+    'comment', 'comentar', 'commenter', 'kommentieren', 'commenta',
+    'टिप्पणी', 'टिप्पणी करें', 'कमेंट', 'yorum yap', 'комментировать', 'コメント'
+  ]);
+
+  function findCommentButton(container, video) {
+    return searchButtonWithFallback(container, video, (root, vid) => {
+      const matches = [];
+      for (const el of root.querySelectorAll('button, [role="button"]')) {
+        if (!isElementVisible(el) || !isLargeIcon(el)) continue;
+        const labels = getSvgLabels(el);
+        if (labels.some(l => COMMENT_LABELS.has(l))) {
+          matches.push(el);
+          continue;
+        }
+        for (const path of el.querySelectorAll('svg path')) {
+          const d = path.getAttribute('d') || '';
+          if (d.includes('M20.656') || d.includes('M12 20.5')) {
+            matches.push(el);
+            break;
+          }
+        }
+      }
+      return pickClosestVisibleButton(matches, vid);
+    });
+  }
+
+  // --- RELIABLE SWIPE / ADVANCE MECHANISM ---
+  function scrollableAncestor(el) {
+    let node = el;
+    while (node && node !== document.body) {
+      const overflowY = getComputedStyle(node).overflowY;
+      if ((overflowY === 'auto' || overflowY === 'scroll') && node.scrollHeight > node.clientHeight + 10) {
+        return node;
+      }
+      node = node.parentElement;
+    }
+    return null;
+  }
+
+  function dispatchKey(key, keyCode) {
+    const opts = { key, code: key, keyCode, which: keyCode, bubbles: true, cancelable: true, composed: true };
+    (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', opts));
+    document.dispatchEvent(new KeyboardEvent('keydown', opts));
+    window.dispatchEvent(new KeyboardEvent('keydown', opts));
+    setTimeout(() => {
+      (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keyup', opts));
+      document.dispatchEvent(new KeyboardEvent('keyup', opts));
+      window.dispatchEvent(new KeyboardEvent('keyup', opts));
+    }, 50);
+  }
+
+  async function advanceReel(token) {
+    hudLog('info', 'Swiping up to next reel...');
+    const prevVideo = findVisibleVideo();
+    const prevSrc = prevVideo ? (prevVideo.currentSrc || prevVideo.src || '') : '';
+    const prevTop = prevVideo ? prevVideo.getBoundingClientRect().top : 0;
+    const prevUrl = window.location.href;
+
+    const didAdvance = () => {
+      if (window.location.href !== prevUrl) return true;
+      const nowVideo = findVisibleVideo();
+      if (!nowVideo) return false;
+      if (prevVideo && nowVideo !== prevVideo) return true;
+      const nowSrc = nowVideo.currentSrc || nowVideo.src || '';
+      if (prevSrc && nowSrc && nowSrc !== prevSrc) return true;
+      if (prevVideo && Math.abs(nowVideo.getBoundingClientRect().top - prevTop) > 150) return true;
+      return false;
+    };
+
+    // Method 1: Click Instagram's Next/Down button if visible
+    const nextButtons = [
+      ...document.querySelectorAll('button[aria-label*="Next" i], button[aria-label*="Down" i], div[role="button"][aria-label*="Next" i], div[role="button"][aria-label*="Down" i]'),
+      ...document.querySelectorAll('svg[aria-label*="Next" i], svg[aria-label*="Down" i]')
+    ].map(el => el.closest('button, [role="button"]') || el).filter(isElementVisible);
+
+    if (nextButtons.length > 0) {
+      syntheticClick(nextButtons[0]);
+      await waitWithToken(650, token);
+      if (didAdvance() || !isAlive(token)) {
+        await waitWithToken(450, token);
+        return true;
+      }
+    }
+
+    // Method 2: ArrowDown key
+    dispatchKey('ArrowDown', 40);
+    await waitWithToken(650, token);
+    if (didAdvance() || !isAlive(token)) {
+      await waitWithToken(450, token);
+      return true;
+    }
+
+    // Method 3: Scrollable container & window scroll + PageDown + wheel fallback
+    const video = findVisibleVideo();
+    const scroller = video ? scrollableAncestor(video) : null;
+    if (scroller) {
+      scroller.scrollBy({ top: scroller.clientHeight || window.innerHeight, behavior: 'smooth' });
+    }
+    window.scrollBy({ top: window.innerHeight * 0.95, behavior: 'smooth' });
+    dispatchKey('PageDown', 34);
+    (document.querySelector('main') || document.body).dispatchEvent(new WheelEvent('wheel', {
+      deltaY: 900,
+      bubbles: true,
+      cancelable: true,
+      composed: true
+    }));
+
+    await waitWithToken(1000, token);
+    return true;
+  }
+
+  // --- POST COMMENT ---
+  function findCommentInput() {
+    const selectors = [
+      'textarea[aria-label*="comment" i]',
+      'textarea[placeholder*="comment" i]',
+      'input[aria-label*="comment" i]',
+      'input[placeholder*="comment" i]',
+      'textarea[aria-label*="टिप्पणी" i]',
+      'textarea[placeholder*="टिप्पणी" i]',
+      '[contenteditable="true"][aria-label*="comment" i]',
+      '[contenteditable="true"][aria-label*="टिप्पणी" i]',
+      '[contenteditable="true"][role="textbox"]',
+      'div[role="dialog"] textarea',
+      'div[role="dialog"] input[type="text"]',
+      'div[role="dialog"] [contenteditable="true"]',
+      'form textarea'
+    ];
+    for (const sel of selectors) {
+      for (const el of document.querySelectorAll(sel)) {
+        if (!isElementVisible(el)) continue;
+        if (el.closest('nav')) continue;
+        return el;
+      }
+    }
+    return null;
+  }
+
+  function findPostButton(field) {
+    const POST_TEXTS = new Set([
+      'post', 'पोस्ट करें', 'पोस्ट', 'publicar', 'publier', 'posten', 'pubblica', 'send', 'भेजें', 'paylaş', 'опубликовать'
+    ]);
+    let scope = field.closest('form');
+    if (!scope) {
+      let p = field.parentElement;
+      for (let i = 0; i < 6 && p && p !== document.body; i++) {
+        const hasSubmitOrPost = Array.from(p.querySelectorAll('button, [role="button"]')).some(b => {
+          const t = (b.innerText || b.textContent || '').trim().toLowerCase();
+          return b.type === 'submit' || POST_TEXTS.has(t);
+        });
+        if (hasSubmitOrPost) {
+          scope = p;
+          break;
+        }
+        p = p.parentElement;
+      }
+    }
+    if (!scope) return null;
+
+    for (const btn of scope.querySelectorAll('button, [role="button"]')) {
+      if (!isElementVisible(btn)) continue;
+      if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
+      const t = (btn.innerText || btn.textContent || '').trim().toLowerCase();
+      if (btn.type === 'submit' || POST_TEXTS.has(t)) {
+        return btn;
+      }
+    }
+    return null;
+  }
+
+  async function typeNaturally(field, text, token) {
+    field.focus();
+    syntheticClick(field);
+    await waitWithToken(250, token);
+    if (!isAlive(token)) return false;
+
+    if (field.tagName === 'TEXTAREA' || field.tagName === 'INPUT') {
+      const proto = field.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const nativeSetter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+      let current = '';
+      for (const ch of text) {
+        if (!isAlive(token)) return false;
+        current += ch;
+        if (nativeSetter) {
+          nativeSetter.call(field, current);
+        } else {
+          field.value = current;
+        }
+        field.dispatchEvent(new InputEvent('input', {
+          bubbles: true,
+          cancelable: true,
+          inputType: 'insertText',
+          data: ch
+        }));
+        await waitWithToken(randomDelay(30, 80), token);
+      }
+      field.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    }
+
+    // contenteditable (Lexical / Draft.js editor)
+    for (const ch of text) {
+      if (!isAlive(token)) return false;
+      const inserted = document.execCommand('insertText', false, ch);
+      if (!inserted) {
+        field.dispatchEvent(new InputEvent('beforeinput', {
+          bubbles: true,
+          cancelable: true,
+          inputType: 'insertText',
+          data: ch
+        }));
+        field.textContent = (field.textContent || '') + ch;
+        field.dispatchEvent(new InputEvent('input', {
+          bubbles: true,
+          inputType: 'insertText',
+          data: ch
+        }));
+      }
+      await waitWithToken(randomDelay(30, 80), token);
+    }
+    return true;
+  }
+
+  async function closeCommentDrawer(commentBtn, token) {
+    const closeSelectors = [
+      'div[role="dialog"] button[aria-label*="Close" i]',
+      'div[role="dialog"] [role="button"][aria-label*="Close" i]',
+      'div[role="dialog"] svg[aria-label*="Close" i]',
+      'svg[aria-label="Close"]',
+      'svg[aria-label="बंद करें"]'
+    ];
+    for (const sel of closeSelectors) {
+      for (const el of document.querySelectorAll(sel)) {
+        const btn = el.closest('button, [role="button"]') || el;
+        if (isElementVisible(btn)) {
+          syntheticClick(btn);
+          await waitWithToken(450, token);
+          if (!findCommentInput()) return;
+        }
+      }
+    }
+    dispatchKey('Escape', 27);
+    await waitWithToken(400, token);
+    if (findCommentInput() && commentBtn && isElementVisible(commentBtn)) {
+      syntheticClick(commentBtn);
+      await waitWithToken(400, token);
+    }
+  }
+
+  async function postComment(container, video, text, token) {
+    const commentBtn = findCommentButton(container, video);
+    if (!commentBtn) {
+      hudLog('warn', 'Comment button not found');
+      await sendLog('warn', 'Comment button not found on this reel');
+      return false;
+    }
+
+    try {
+      syntheticClick(commentBtn);
+
+      // Wait up to 2.8s for comment input box to appear
+      let field = null;
+      for (let i = 0; i < 14; i++) {
+        if (!isAlive(token)) return false;
+        field = findCommentInput();
+        if (field) break;
+        await waitWithToken(200, token);
+      }
+
+      if (!field) {
+        hudLog('warn', 'Comment input box not found');
+        await sendLog('warn', 'Comment input box did not open');
+        await closeCommentDrawer(commentBtn, token);
+        return false;
+      }
+
+      const typed = await typeNaturally(field, text, token);
+      if (!typed || !isAlive(token)) {
+        await closeCommentDrawer(commentBtn, token);
+        return false;
+      }
+
+      await waitWithToken(randomDelay(400, 800), token);
+
+      // Wait up to 1.2s for scoped Post button to become enabled
+      let postBtn = null;
+      for (let i = 0; i < 8; i++) {
+        postBtn = findPostButton(field);
+        if (postBtn) break;
+        await waitWithToken(150, token);
+      }
+
+      if (postBtn) {
+        syntheticClick(postBtn);
+      } else {
+        // Fallback: submit via Enter key inside comment input
+        field.focus();
+        field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+        field.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+      }
+
+      // Wait for submission to clear input or complete
+      let submitted = false;
+      for (let i = 0; i < 10; i++) {
+        await waitWithToken(200, token);
+        if (!field.isConnected) {
+          submitted = true;
+          break;
+        }
+        const val = (field.value !== undefined ? field.value : field.textContent || '').trim();
+        if (val === '') {
+          submitted = true;
+          break;
+        }
+      }
+
+      await closeCommentDrawer(commentBtn, token);
+      if (!submitted && !postBtn) {
+        hudLog('warn', 'Post comment button not found');
+        await sendLog('warn', 'Could not find Post button for comment');
+        return false;
+      }
+      return true;
+    } catch (e) {
+      await closeCommentDrawer(commentBtn, token);
+      return false;
+    }
+  }
+
+  // --- HELPER: RESOLVE GAP ---
+  function rollGap(minVal, maxVal, defMin, defMax) {
+    const a = Math.max(1, Math.round(numOr(minVal, defMin)));
+    const b = Math.max(1, Math.round(numOr(maxVal, defMax)));
+    return randomDelay(Math.min(a, b), Math.max(a, b));
+  }
+
+  // --- PROCESS SINGLE REEL ---
+  async function processReel(token) {
+    if (!isAlive(token)) return false;
+
+    const blockedReason = detectActionBlocked();
+    if (blockedReason) {
+      hudLog('warn', blockedReason);
+      await requestStop(blockedReason, true);
+      return false;
+    }
+
+    const settings = await getSettings();
+
+    // Wait briefly if video is still transitioning into view
+    let video = findVisibleVideo();
+    for (let i = 0; i < 5 && !video && isAlive(token); i++) {
+      await waitWithToken(300, token);
+      video = findVisibleVideo();
+    }
+
+    if (!isAlive(token)) return false;
+
+    if (!video) {
+      if (!isOnReelsPage()) {
+        hudSetStatus('Open instagram.com/reels/', 'stopped');
+        hudLog('warn', 'Waiting for Reels video...');
+        await waitWithToken(3000, token);
+        if (isAlive(token)) loopTimeout = setTimeout(() => processReel(token), 200);
+        return false;
+      }
+      // On feed/reels without a video currently centered: scroll down to find one
+      await advanceReel(token);
+      if (isAlive(token)) loopTimeout = setTimeout(() => processReel(token), 400);
+      return false;
+    }
+
+    // Wait briefly for video.duration metadata if not yet ready
+    for (let i = 0; i < 4 && (!Number.isFinite(video.duration) || video.duration <= 0) && isAlive(token); i++) {
+      await waitWithToken(250, token);
+    }
+    if (!isAlive(token)) return false;
+
+    const container = getActiveReelContainer(video);
+
+    // 1. Check Blacklist Keywords
+    if (settings.blacklist.length > 0) {
+      const reelText = getReelText(container);
+      const hit = settings.blacklist.find(kw => reelText.includes(kw));
+      if (hit) {
+        hudSetStatus(`Skipped (blacklist: ${hit})`, 'running');
+        hudLog('info', `Blacklisted "${hit}" — skipping engagement`);
+        await sendLog('info', `Skipped reel (blacklist keyword: "${hit}")`);
+        await waitWithToken(randomDelay(1400, 2500), token);
+        if (!isAlive(token)) return false;
+        await advanceReel(token);
+        if (!isAlive(token)) return false;
+        reelCount++;
+        sessionCounts.reels++;
+        await sendAction('reel');
+        hudLog('reel', `Skipped reel #${reelCount}`);
+        if (isAlive(token)) loopTimeout = setTimeout(() => processReel(token), 400);
+        return true;
+      }
+    }
+
+    // 2. Calculate Human Watch Time Percentage
+    const minPct = settings.minWatchPercent;
+    const maxPct = settings.maxWatchPercent;
+    let targetPct;
+    const rPct = Math.random();
+    if (rPct < 0.4) {
+      targetPct = randomDelay(minPct, Math.min(maxPct, minPct + 15));
+    } else if (rPct < 0.8) {
+      targetPct = randomDelay(Math.min(maxPct, minPct + 15), Math.min(maxPct, minPct + 35));
+    } else {
+      targetPct = randomDelay(Math.min(maxPct, minPct + 35), maxPct);
+    }
+
+    let targetDwellMs = 6000;
+    if (video && Number.isFinite(video.duration) && video.duration > 2) {
+      targetDwellMs = Math.round((video.duration * (targetPct / 100)) * 1000);
+      targetDwellMs = Math.max(2500, Math.min(60000, targetDwellMs));
+    } else {
+      targetDwellMs = randomDelay(settings.scrollMin || 4000, settings.scrollMax || 9000);
+    }
+
+    const reelStartMs = Date.now();
+    hudSetStatus(`Watching ${Math.round(targetPct)}% (~${Math.round(targetDwellMs / 1000)}s)`, 'running');
+
+    // Watch initial portion naturally before engaging (minimum 1s so DOM settles)
+    const preActWaitMs = Math.max(1000, Math.min(targetDwellMs * 0.5, randomDelay(1200, Math.max(1400, Math.round(targetDwellMs * 0.55)))));
+    await waitWithToken(preActWaitMs, token);
+    if (!isAlive(token)) return false;
+
+    // 3. Human Action Gaps & Decision Engine
+    reelsSinceLike++;
+    reelsSinceSave++;
+    reelsSinceFollow++;
+    reelsSinceComment++;
+
+    const likeProb = settings.likeProbability;
+    const saveProb = settings.saveProbability;
+    const followProb = settings.followProbability;
+    const commentProb = settings.commentProbability;
+    const commentTexts = settings.commentTexts;
+
+    const likeBtnCandidate = likeProb > 0 ? findLikeButton(container, video) : null;
+    const saveBtnCandidate = saveProb > 0 ? findSaveButton(container, video) : null;
+    const followBtnCandidate = followProb > 0 ? findFollowButton(container, video) : null;
+    const commentBtnCandidate = (commentProb > 0 && commentTexts.length > 0) ? findCommentButton(container, video) : null;
+
+    const canLikeHere = !!(likeBtnCandidate && !isAlreadyLiked(likeBtnCandidate));
+    const canSaveHere = !!(saveBtnCandidate && !isAlreadySaved(saveBtnCandidate));
+    const canFollowHere = !!followBtnCandidate;
+    const canCommentHere = !!commentBtnCandidate;
+
+    const eligibleLike = canLikeHere && reelsSinceLike >= nextLikeGap && Math.random() < likeProb;
+    const eligibleSave = canSaveHere && reelsSinceSave >= nextSaveGap && Math.random() < saveProb;
+    const eligibleComment = canCommentHere && reelsSinceComment >= nextCommentGap && Math.random() < commentProb;
+    const eligibleFollow = canFollowHere && reelsSinceFollow >= nextFollowGap && Math.random() < followProb;
+
+    let willLike = false;
+    let willSave = false;
+    let willComment = false;
+    let willFollow = false;
+
+    if (settings.separateActions) {
+      // Pick at most ONE primary action per reel (Like OR Save OR Comment)
+      const candidates = [];
+      if (eligibleComment) candidates.push('comment');
+      if (eligibleSave) candidates.push('save');
+      if (eligibleLike) candidates.push('like');
+
+      if (candidates.length > 0) {
+        if (candidates.includes('like') && candidates.includes('save') && !candidates.includes('comment')) {
+          const chosen = Math.random() < 0.65 ? 'like' : 'save';
+          if (chosen === 'like') willLike = true;
+          else willSave = true;
+        } else {
+          const chosen = candidates[Math.floor(Math.random() * candidates.length)];
+          if (chosen === 'comment') willComment = true;
+          else if (chosen === 'save') willSave = true;
+          else if (chosen === 'like') willLike = true;
+        }
+      }
+      if (eligibleFollow && !willComment) {
+        willFollow = true;
+      }
+    } else {
+      willLike = eligibleLike;
+      willSave = eligibleSave;
+      willComment = eligibleComment;
+      willFollow = eligibleFollow;
+    }
+
+    // 4. Perform Like (with hourly quota enforcement & verification)
+    if (willLike && isAlive(token)) {
+      const slot = await reserveSlot('like');
+      if (!slot.allowed) {
+        hudLog('warn', `Like hourly limit reached (${slot.used}/${slot.limit})`);
+        await sendLog('warn', `Like skipped — hourly limit reached (${slot.used}/${slot.limit})`);
+      } else {
+        await waitWithToken(randomDelay(300, 800), token);
+        const btn = findLikeButton(container, video);
+        if (btn && !isAlreadyLiked(btn) && isAlive(token)) {
+          syntheticClick(btn);
+          await waitWithToken(450, token);
+          const refreshedBtn = findLikeButton(container, video) || btn;
+          if (isAlreadyLiked(refreshedBtn)) {
+            await sendAction('like', 'Liked reel');
+            sessionCounts.liked++;
+            reelsSinceLike = 0;
+            nextLikeGap = rollGap(settings.likeMinGap, settings.likeMaxGap, 3, 8);
+            hudLog('like', `Liked! Next gap: ${nextLikeGap} reels`);
+          } else {
+            await releaseAct('like');
+            hudLog('warn', 'Like click did not register');
+            await sendLog('warn', 'Like click did not toggle button state');
+          }
+        } else {
+          await releaseAct('like');
+        }
+      }
+    }
+
+    // 5. Perform Save (with hourly quota enforcement & verification)
+    if (willSave && isAlive(token)) {
+      const slot = await reserveSlot('save');
+      if (!slot.allowed) {
+        hudLog('warn', `Save hourly limit reached (${slot.used}/${slot.limit})`);
+        await sendLog('warn', `Save skipped — hourly limit reached (${slot.used}/${slot.limit})`);
+      } else {
+        await waitWithToken(randomDelay(300, 800), token);
+        const btn = findSaveButton(container, video);
+        if (btn && !isAlreadySaved(btn) && isAlive(token)) {
+          syntheticClick(btn);
+          await waitWithToken(450, token);
+          const refreshedBtn = findSaveButton(container, video) || btn;
+          if (isAlreadySaved(refreshedBtn)) {
+            await sendAction('save', 'Saved reel');
+            sessionCounts.saved++;
+            reelsSinceSave = 0;
+            nextSaveGap = rollGap(settings.saveMinGap, settings.saveMaxGap, 5, 12);
+            hudLog('save', `Saved! Next gap: ${nextSaveGap} reels`);
+          } else {
+            await releaseAct('save');
+            hudLog('warn', 'Save click did not register');
+            await sendLog('warn', 'Save click did not toggle button state');
+          }
+        } else {
+          await releaseAct('save');
+        }
+      }
+    }
+
+    // 6. Perform Follow (with hourly quota enforcement & verification)
+    if (willFollow && isAlive(token)) {
+      const slot = await reserveSlot('follow');
+      if (!slot.allowed) {
+        hudLog('warn', `Follow hourly limit reached (${slot.used}/${slot.limit})`);
+        await sendLog('warn', `Follow skipped — hourly limit reached (${slot.used}/${slot.limit})`);
+      } else {
+        await waitWithToken(randomDelay(300, 800), token);
+        const btn = findFollowButton(container, video);
+        if (btn && isAlive(token)) {
+          const prevText = (btn.innerText || btn.textContent || '').trim().toLowerCase();
+          syntheticClick(btn);
+          await waitWithToken(500, token);
+          const nowText = (btn.innerText || btn.textContent || '').trim().toLowerCase();
+          if (!btn.isConnected || nowText !== prevText) {
+            await sendAction('follow', 'Followed creator');
+            sessionCounts.followed++;
+            reelsSinceFollow = 0;
+            nextFollowGap = rollGap(settings.followMinGap, settings.followMaxGap, 8, 25);
+            hudLog('follow', `Followed! Next gap: ${nextFollowGap} reels`);
+          } else {
+            await releaseAct('follow');
+            hudLog('warn', 'Follow click did not register');
+            await sendLog('warn', 'Follow button state did not change');
+          }
+        } else {
+          await releaseAct('follow');
+        }
+      }
+    }
+
+    // 7. Perform Comment (with hourly quota enforcement & natural typing)
+    if (willComment && isAlive(token)) {
+      const slot = await reserveSlot('comment');
+      if (!slot.allowed) {
+        hudLog('warn', `Comment hourly limit reached (${slot.used}/${slot.limit})`);
+        await sendLog('warn', `Comment skipped — hourly limit reached (${slot.used}/${slot.limit})`);
+      } else {
+        const text = commentTexts[Math.floor(Math.random() * commentTexts.length)];
+        hudLog('comment', `Typing: "${text}"`);
+        const posted = await postComment(container, video, text, token);
+        if (posted) {
+          await sendAction('comment', `Commented: "${text}"`);
+          sessionCounts.commented++;
+          reelsSinceComment = 0;
+          nextCommentGap = rollGap(settings.commentMinGap, settings.commentMaxGap, 10, 30);
+          hudLog('comment', `Posted! Next gap: ${nextCommentGap} reels`);
+        } else {
+          await releaseAct('comment');
+        }
+      }
+    }
+
+    // Post-action block check
+    const postBlocked = detectActionBlocked();
+    if (postBlocked) {
+      hudLog('warn', postBlocked);
+      await requestStop(postBlocked, true);
+      return false;
+    }
+
+    // 8. Wait remaining target watch time
+    const elapsed = Date.now() - reelStartMs;
+    const remainingWatchMs = Math.max(400, targetDwellMs - elapsed);
+    await waitWithToken(remainingWatchMs, token);
+    if (!isAlive(token)) return false;
+
+    // 9. Advance / Swipe Up
+    await advanceReel(token);
+    if (!isAlive(token)) return false;
+
+    reelCount++;
+    sessionCounts.reels++;
+    await sendAction('reel', `Watched reel #${reelCount} (${Math.round(targetPct)}%)`);
+    hudLog('reel', `Watched reel #${reelCount}`);
+
+    // Schedule next reel loop
+    if (isAlive(token)) {
+      loopTimeout = setTimeout(() => processReel(token), 400);
+    }
+    return true;
+  }
+
+  // --- START & STOP HANDLERS ---
+  async function start(payload) {
+    if (isRunning) return;
+    isRunning = true;
+    isPaused = false;
+    runToken++;
+    const myToken = runToken;
+    reelCount = 0;
+
+    const settings = payload && payload.settings ? normalizeSettings(payload.settings) : await getSettings();
+    const st = await getState();
+    const durationMins = settings.sessionDuration;
+
+    const storedEnd = (payload && payload.sessionEndAt) || st.sessionEndAt;
+    const storedStart = (payload && payload.startedAt) || st.startedAt;
+    if (storedEnd && storedEnd > Date.now()) {
+      sessionStartedAt = storedStart || Date.now();
+      sessionEndAt = storedEnd;
+    } else if (storedEnd && storedEnd <= Date.now()) {
+      await requestStop(`Session timer finished (${durationMins}m complete)`);
+      return;
+    } else {
+      sessionStartedAt = Date.now();
+      sessionEndAt = sessionStartedAt + durationMins * 60 * 1000;
+    }
+
+    reelsSinceLike = 0;
+    nextLikeGap = rollGap(settings.likeMinGap, settings.likeMaxGap, 3, 8);
+    reelsSinceSave = 0;
+    nextSaveGap = rollGap(settings.saveMinGap, settings.saveMaxGap, 5, 12);
+    reelsSinceFollow = 0;
+    nextFollowGap = rollGap(settings.followMinGap, settings.followMaxGap, 8, 25);
+    reelsSinceComment = 0;
+    nextCommentGap = rollGap(settings.commentMinGap, settings.commentMaxGap, 10, 30);
+
+    ensureHud();
+    updateHudTimer();
+    hudSetStatus(`Running (${durationMins}m session)`, 'running');
+    hudLog('info', `Started: gaps L=${nextLikeGap} S=${nextSaveGap} F=${nextFollowGap} C=${nextCommentGap}`);
+
+    if (loopTimeout) clearTimeout(loopTimeout);
+    loopTimeout = setTimeout(() => processReel(myToken), 700);
+  }
+
+  function stop() {
+    isRunning = false;
+    isPaused = false;
+    runToken++;
+    if (loopTimeout) {
+      clearTimeout(loopTimeout);
+      loopTimeout = null;
+    }
+    if (activeSleepResolve) {
+      const fn = activeSleepResolve;
+      activeSleepResolve = null;
+      fn();
+    }
+    hudSetStatus('Stopped', 'stopped');
+    hudLog('info', 'Stopped');
+    updateHudTimer();
+  }
+
+  function applyLiveSettingsUpdate(newRawSettings) {
+    const s = normalizeSettings(newRawSettings);
+    cachedSettings = s;
+    const clampGap = (currentNext, minG, maxG) => {
+      if (currentNext < minG || currentNext > maxG) {
+        return randomDelay(minG, maxG);
+      }
+      return currentNext;
+    };
+    nextLikeGap = clampGap(nextLikeGap, s.likeMinGap, s.likeMaxGap);
+    nextSaveGap = clampGap(nextSaveGap, s.saveMinGap, s.saveMaxGap);
+    nextFollowGap = clampGap(nextFollowGap, s.followMinGap, s.followMaxGap);
+    nextCommentGap = clampGap(nextCommentGap, s.commentMinGap, s.commentMaxGap);
+  }
+
+  // Listen for background / panel messages
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (message.type === 'START') {
+      start(message);
+      sendResponse({ success: true, running: true });
+    } else if (message.type === 'STOP') {
+      stop();
+      sendResponse({ success: true, running: false });
+    } else if (message.type === 'SETTINGS_UPDATED') {
+      applyLiveSettingsUpdate(message.settings);
+      sendResponse({ success: true });
+    }
+    return true;
+  });
+
+  // React to storage changes as a backup sync channel
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== 'local') return;
+    if (changes.ig_auto_settings && changes.ig_auto_settings.newValue) {
+      applyLiveSettingsUpdate(changes.ig_auto_settings.newValue);
+    }
+  });
+
+  // Check state on page load
+  (async () => {
+    const st = await getState();
+    if (st.isRunning) {
+      start(st);
+    } else {
+      ensureHud();
+    }
+  })();
+})();

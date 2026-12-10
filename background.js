@@ -1,0 +1,601 @@
+// Background Service Worker for Instagram Reels Auto-Engager
+// Handles state management, session timer auto-stop, safety limits, stats, and side-panel integration.
+
+const STORAGE_KEYS = {
+  SETTINGS: 'ig_auto_settings',
+  STATS: 'ig_auto_stats',
+  STATE: 'ig_auto_state',
+  LIMITS: 'ig_auto_limits',
+  DAILY: 'ig_auto_daily',
+  LOGS: 'ig_auto_log'
+};
+
+const PREBUILT_COMMENTS = [
+  "Best video 🔥",
+  "Loved this! 🙌",
+  "So accurate haha 😂",
+  "This was actually really helpful 👌",
+  "Amazing perspective ✨",
+  "The editing on this is top notch 👏",
+  "Watched this 3 times already lol",
+  "Bro explained it perfectly 💯",
+  "Saving this for later!",
+  "Great content as always 👍",
+  "Totally agree with this 👏",
+  "This made my day ❤️",
+  "Too good! 🔥🔥",
+  "Needed to hear this today 🙌",
+  "Such clean work 👌",
+  "10/10 explanation 💯",
+  "Haha so true 😂",
+  "Keep it up bro! 🚀",
+  "Pure gold ✨",
+  "Awesome reel! 🔥",
+  "Next level creativity 👏",
+  "Very well explained 👍",
+  "Can't stop laughing at this 😂",
+  "Spot on! 🎯",
+  "Simple and effective 👌",
+  "Quality content right here 💯",
+  "Loved every second of this ✨",
+  "Bhai gazab video banayi hai 🔥",
+  "Bahut sahi explanation bro! 👌",
+  "Superb video brother 🙌",
+  "Kamaal ka content hai bhai 👏",
+  "Bilkul sahi baat kahi 💯",
+  "Maza aa gaya dekh ke 😂🔥",
+  "Ek number video! 👌",
+  "Sahi baat hai bhai 👏"
+];
+
+const DEFAULT_SETTINGS = {
+  // Session duration in minutes (Auto-stops when time is up)
+  sessionDuration: 15,
+
+  // Watch Time Percentage (Human Pacing)
+  minWatchPercent: 25,
+  maxWatchPercent: 80,
+  scrollMin: 4000,
+  scrollMax: 9000,
+
+  // Action Probabilities (0 to 1)
+  likeProbability: 0.6,
+  saveProbability: 0.25,
+  followProbability: 0.15,
+  commentProbability: 0.1,
+
+  // Action Gaps (Reels between actions)
+  likeMinGap: 3,
+  likeMaxGap: 8,
+  saveMinGap: 5,
+  saveMaxGap: 12,
+  followMinGap: 8,
+  followMaxGap: 25,
+  commentMinGap: 10,
+  commentMaxGap: 30,
+
+  // Mutual Exclusivity (Natural behavior: like OR save OR comment)
+  separateActions: true,
+
+  // Hourly Safety Limits
+  likeHourlyMax: 100,
+  saveHourlyMax: 40,
+  followHourlyMax: 15,
+  commentHourlyMax: 30,
+
+  blacklist: [],
+  commentTexts: PREBUILT_COMMENTS
+};
+
+const DEFAULT_STATS = {
+  reelsWatched: 0,
+  liked: 0,
+  saved: 0,
+  followed: 0,
+  commented: 0,
+  sessionStart: null
+};
+
+const RATE_LIMITED_ACTIONS = ['like', 'save', 'follow', 'comment'];
+const DAILY_KEY_FOR = { reel: 'reels', like: 'likes', save: 'saves', follow: 'follows', comment: 'comments' };
+
+let state = {
+  isRunning: false,
+  startedAt: null,
+  sessionEndAt: null
+};
+
+// Side Panel Configuration
+if (chrome.sidePanel && chrome.sidePanel.setPanelBehavior) {
+  chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true })
+    .catch((e) => console.error('Could not set side panel behavior:', e));
+}
+
+chrome.action.onClicked.addListener(async (tab) => {
+  try {
+    if (chrome.sidePanel && chrome.sidePanel.open) {
+      await chrome.sidePanel.open({ windowId: tab.windowId });
+    } else {
+      await chrome.tabs.create({ url: chrome.runtime.getURL('panel.html') });
+    }
+  } catch (e) {
+    await chrome.tabs.create({ url: chrome.runtime.getURL('panel.html') });
+  }
+});
+
+// Storage helper
+async function initializeStorage() {
+  const settings = await chrome.storage.local.get(STORAGE_KEYS.SETTINGS);
+  if (!settings[STORAGE_KEYS.SETTINGS]) {
+    await chrome.storage.local.set({ [STORAGE_KEYS.SETTINGS]: DEFAULT_SETTINGS });
+  } else {
+    const merged = { ...DEFAULT_SETTINGS, ...settings[STORAGE_KEYS.SETTINGS] };
+    if (!merged.commentTexts || merged.commentTexts.length === 0) {
+      merged.commentTexts = PREBUILT_COMMENTS;
+    }
+    await chrome.storage.local.set({ [STORAGE_KEYS.SETTINGS]: merged });
+  }
+
+  const stats = await chrome.storage.local.get(STORAGE_KEYS.STATS);
+  if (!stats[STORAGE_KEYS.STATS]) {
+    await chrome.storage.local.set({ [STORAGE_KEYS.STATS]: DEFAULT_STATS });
+  }
+
+  const storedState = await chrome.storage.local.get(STORAGE_KEYS.STATE);
+  if (!storedState[STORAGE_KEYS.STATE]) {
+    await chrome.storage.local.set({ [STORAGE_KEYS.STATE]: { isRunning: false } });
+  } else {
+    state.isRunning = storedState[STORAGE_KEYS.STATE].isRunning || false;
+    state.startedAt = storedState[STORAGE_KEYS.STATE].startedAt || null;
+    state.sessionEndAt = storedState[STORAGE_KEYS.STATE].sessionEndAt || null;
+  }
+}
+
+// Rolling 1-hour window pruner
+function pruneTimestamps(timestamps) {
+  const oneHourAgo = Date.now() - 60 * 60 * 1000;
+  return (timestamps || []).filter(ts => ts > oneHourAgo);
+}
+
+async function readLimits() {
+  const res = await chrome.storage.local.get(STORAGE_KEYS.LIMITS);
+  const data = res[STORAGE_KEYS.LIMITS] || {};
+  return {
+    like: pruneTimestamps(data.like || []),
+    save: pruneTimestamps(data.save || []),
+    follow: pruneTimestamps(data.follow || []),
+    comment: pruneTimestamps(data.comment || [])
+  };
+}
+
+async function writeLimits(limits) {
+  await chrome.storage.local.set({ [STORAGE_KEYS.LIMITS]: limits });
+}
+
+async function getSettings() {
+  const res = await chrome.storage.local.get(STORAGE_KEYS.SETTINGS);
+  return { ...DEFAULT_SETTINGS, ...(res[STORAGE_KEYS.SETTINGS] || {}) };
+}
+
+function hourlyLimitFor(settings, actionType) {
+  const toLimit = (val, fallback) => {
+    const n = Number(val);
+    return Number.isFinite(n) && n >= 0 ? n : fallback;
+  };
+  if (actionType === 'like') return toLimit(settings.likeHourlyMax, DEFAULT_SETTINGS.likeHourlyMax);
+  if (actionType === 'save') return toLimit(settings.saveHourlyMax, DEFAULT_SETTINGS.saveHourlyMax);
+  if (actionType === 'follow') return toLimit(settings.followHourlyMax, DEFAULT_SETTINGS.followHourlyMax);
+  if (actionType === 'comment') return toLimit(settings.commentHourlyMax, DEFAULT_SETTINGS.commentHourlyMax);
+  return 0;
+}
+
+const MAX_LOG_ENTRIES = 100;
+async function readLogs() {
+  const res = await chrome.storage.local.get(STORAGE_KEYS.LOGS);
+  return Array.isArray(res[STORAGE_KEYS.LOGS]) ? res[STORAGE_KEYS.LOGS] : [];
+}
+
+async function appendLog(action, detail) {
+  const logs = await readLogs();
+  logs.unshift({
+    id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    ts: Date.now(),
+    time: new Date().toLocaleTimeString(),
+    action: String(action || 'info'),
+    detail: String(detail || '')
+  });
+  if (logs.length > MAX_LOG_ENTRIES) logs.length = MAX_LOG_ENTRIES;
+  await chrome.storage.local.set({ [STORAGE_KEYS.LOGS]: logs });
+  return logs;
+}
+
+let limitLock = Promise.resolve();
+function withLimitLock(fn) {
+  const next = limitLock.then(fn, fn);
+  limitLock = next.catch(() => {});
+  return next;
+}
+
+function localDateString() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+async function readDaily() {
+  const today = localDateString();
+  const res = await chrome.storage.local.get(STORAGE_KEYS.DAILY);
+  const data = res[STORAGE_KEYS.DAILY] || {};
+  if (data.date !== today) {
+    return { date: today, reels: 0, likes: 0, saves: 0, follows: 0, comments: 0 };
+  }
+  return data;
+}
+
+async function writeDaily(daily) {
+  await chrome.storage.local.set({ [STORAGE_KEYS.DAILY]: daily });
+}
+
+async function getDailyQuotas() {
+  const daily = await readDaily();
+  return {
+    tier: 'pro',
+    quotas: {
+      reels: { used: daily.reels || 0, limit: Infinity },
+      likes: { used: daily.likes || 0, limit: Infinity },
+      saves: { used: daily.saves || 0, limit: Infinity },
+      follows: { used: daily.follows || 0, limit: Infinity },
+      comments: { used: daily.comments || 0, limit: Infinity }
+    }
+  };
+}
+
+async function getQuota(actionType) {
+  const settings = await getSettings();
+  const limits = await readLimits();
+  const timestamps = limits[actionType] || [];
+  const limit = hourlyLimitFor(settings, actionType);
+  const allowed = timestamps.length < limit;
+  return { allowed, used: timestamps.length, limit };
+}
+
+function reserveAction(actionType) {
+  return withLimitLock(async () => {
+    const hourlyTracked = RATE_LIMITED_ACTIONS.includes(actionType);
+    const dailyKey = DAILY_KEY_FOR[actionType];
+    if (!hourlyTracked && !dailyKey) {
+      return { allowed: false, used: 0, limit: 0, reason: 'unknown-action' };
+    }
+
+    const daily = await readDaily();
+    const settings = await getSettings();
+    let limits = null;
+    let timestamps = null;
+    let hourlyLimit = 0;
+
+    if (hourlyTracked) {
+      hourlyLimit = hourlyLimitFor(settings, actionType);
+      limits = await readLimits();
+      timestamps = limits[actionType];
+      if (timestamps.length >= hourlyLimit) {
+        await writeLimits(limits);
+        return {
+          allowed: false,
+          reason: 'hourly',
+          tier: 'pro',
+          used: timestamps.length,
+          limit: hourlyLimit,
+          dailyUsed: dailyKey ? daily[dailyKey] : 0,
+          dailyLimit: Infinity
+        };
+      }
+    }
+
+    if (hourlyTracked && limits) {
+      timestamps.push(Date.now());
+      await writeLimits(limits);
+    }
+    if (dailyKey) {
+      daily[dailyKey] = (Number(daily[dailyKey]) || 0) + 1;
+      await writeDaily(daily);
+    }
+
+    return {
+      allowed: true,
+      tier: 'pro',
+      used: hourlyTracked ? timestamps.length : daily[dailyKey],
+      limit: hourlyTracked ? hourlyLimit : Infinity,
+      dailyUsed: dailyKey ? daily[dailyKey] : 0,
+      dailyLimit: Infinity
+    };
+  });
+}
+
+function releaseAction(actionType) {
+  return withLimitLock(async () => {
+    const limits = await readLimits();
+    const timestamps = limits[actionType];
+    let released = false;
+    if (timestamps && timestamps.length > 0) {
+      timestamps.pop();
+      await writeLimits(limits);
+      released = true;
+    }
+    const dailyKey = DAILY_KEY_FOR[actionType];
+    if (dailyKey) {
+      const daily = await readDaily();
+      if ((daily[dailyKey] || 0) > 0) {
+        daily[dailyKey] -= 1;
+        await writeDaily(daily);
+      }
+    }
+    return released;
+  });
+}
+
+async function updateStats(actionType) {
+  const res = await chrome.storage.local.get(STORAGE_KEYS.STATS);
+  const stats = { ...DEFAULT_STATS, ...(res[STORAGE_KEYS.STATS] || {}) };
+  if (actionType === 'reel') stats.reelsWatched = (stats.reelsWatched || 0) + 1;
+  else if (actionType === 'like') stats.liked = (stats.liked || 0) + 1;
+  else if (actionType === 'save') stats.saved = (stats.saved || 0) + 1;
+  else if (actionType === 'follow') stats.followed = (stats.followed || 0) + 1;
+  else if (actionType === 'comment') stats.commented = (stats.commented || 0) + 1;
+  await chrome.storage.local.set({ [STORAGE_KEYS.STATS]: stats });
+  return stats;
+}
+
+async function broadcastState() {
+  const stored = await chrome.storage.local.get([STORAGE_KEYS.STATE, STORAGE_KEYS.SETTINGS]);
+  const stateObj = stored[STORAGE_KEYS.STATE] || {};
+  const isRunning = stateObj.isRunning || false;
+  const settings = { ...DEFAULT_SETTINGS, ...(stored[STORAGE_KEYS.SETTINGS] || {}) };
+
+  const tabs = await chrome.tabs.query({ url: ['https://*.instagram.com/*', 'https://instagram.com/*'] });
+  for (const tab of tabs) {
+    chrome.tabs.sendMessage(tab.id, {
+      type: isRunning ? 'START' : 'STOP',
+      isRunning,
+      startedAt: stateObj.startedAt || null,
+      sessionEndAt: stateObj.sessionEndAt || null,
+      settings
+    }).catch(() => {});
+  }
+}
+
+async function broadcastSettings(settings) {
+  const tabs = await chrome.tabs.query({ url: ['https://*.instagram.com/*', 'https://instagram.com/*'] });
+  for (const tab of tabs) {
+    chrome.tabs.sendMessage(tab.id, {
+      type: 'SETTINGS_UPDATED',
+      settings
+    }).catch(() => {});
+  }
+}
+
+// Session Timer Watchdog: Checks every 2 seconds if session duration expired
+async function checkSessionExpiry() {
+  const storedState = await chrome.storage.local.get(STORAGE_KEYS.STATE);
+  const currState = storedState[STORAGE_KEYS.STATE] || {};
+  if (currState.isRunning && currState.sessionEndAt) {
+    if (Date.now() >= currState.sessionEndAt) {
+      console.log('Session duration reached. Auto-stopping automation.');
+      await chrome.storage.local.set({
+        [STORAGE_KEYS.STATE]: {
+          isRunning: false,
+          startedAt: null,
+          sessionEndAt: null,
+          reason: 'session-complete'
+        }
+      });
+      state.isRunning = false;
+      state.startedAt = null;
+      state.sessionEndAt = null;
+      chrome.alarms.clear('sessionExpiry').catch(() => {});
+      await appendLog('info', 'Session timer complete — auto-stopped.');
+      await broadcastState();
+    }
+  }
+}
+setInterval(checkSessionExpiry, 2000);
+
+// Alarm to prune hourly limits periodically and wake up on session expiry
+chrome.alarms.create('pruneHourly', { periodInMinutes: 10 });
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === 'pruneHourly') {
+    withLimitLock(async () => {
+      await writeLimits(await readLimits());
+    });
+  } else if (alarm.name === 'sessionExpiry') {
+    checkSessionExpiry();
+  }
+});
+
+// Message listener
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  (async () => {
+    try {
+      if (message.type === 'ACTION_TAKEN') {
+        const updatedStats = await updateStats(message.action);
+        if (message.detail) {
+          await appendLog(message.action, message.detail);
+        }
+        sendResponse({ success: true, stats: updatedStats });
+      }
+      else if (message.type === 'LOG_EVENT') {
+        await appendLog(message.action || 'info', message.detail || '');
+        sendResponse({ success: true });
+      }
+      else if (message.type === 'RELEASE_ACT') {
+        const released = await releaseAction(message.action);
+        sendResponse({ released });
+      }
+      else if (message.type === 'CAN_ACT') {
+        const quota = await reserveAction(message.action);
+        sendResponse(quota);
+      }
+      else if (message.type === 'REQUEST_STATE') {
+        await checkSessionExpiry();
+        const settings = await getSettings();
+        const stats = await chrome.storage.local.get(STORAGE_KEYS.STATS);
+        const storedState = await chrome.storage.local.get(STORAGE_KEYS.STATE);
+        const currentStateObj = storedState[STORAGE_KEYS.STATE] || {};
+        const logs = await readLogs();
+
+        const likeQuota = await getQuota('like');
+        const saveQuota = await getQuota('save');
+        const followQuota = await getQuota('follow');
+        const commentQuota = await getQuota('comment');
+        const daily = await getDailyQuotas();
+
+        let remainingSeconds = 0;
+        if (currentStateObj.isRunning && currentStateObj.sessionEndAt) {
+          remainingSeconds = Math.max(0, Math.floor((currentStateObj.sessionEndAt - Date.now()) / 1000));
+        }
+
+        sendResponse({
+          isRunning: currentStateObj.isRunning || false,
+          startedAt: currentStateObj.startedAt || null,
+          sessionEndAt: currentStateObj.sessionEndAt || null,
+          remainingSeconds,
+          sessionComplete: currentStateObj.reason === 'session-complete',
+          stopReason: currentStateObj.reason || null,
+          stats: { ...DEFAULT_STATS, ...(stats[STORAGE_KEYS.STATS] || {}) },
+          settings,
+          logs,
+          likeAllowed: likeQuota.allowed,
+          saveAllowed: saveQuota.allowed,
+          followAllowed: followQuota.allowed,
+          commentAllowed: commentQuota.allowed,
+          likeQuota,
+          saveQuota,
+          followQuota,
+          commentQuota,
+          tier: 'pro',
+          dailyQuotas: daily.quotas
+        });
+      }
+      else if (message.type === 'GET_TIER') {
+        sendResponse({ tier: 'pro', freeSessionMaxMinutes: 0 });
+      }
+      else if (message.type === 'TOGGLE_RUN') {
+        const currentState = await chrome.storage.local.get(STORAGE_KEYS.STATE);
+        const willRun = !(currentState[STORAGE_KEYS.STATE] || {}).isRunning;
+        const settings = await getSettings();
+
+        const durationMins = Math.max(1, Number(settings.sessionDuration) || 15);
+        const startedAt = willRun ? Date.now() : null;
+        const sessionEndAt = willRun ? (startedAt + durationMins * 60 * 1000) : null;
+
+        state.isRunning = willRun;
+        state.startedAt = startedAt;
+        state.sessionEndAt = sessionEndAt;
+
+        await chrome.storage.local.set({
+          [STORAGE_KEYS.STATE]: {
+            isRunning: willRun,
+            startedAt,
+            sessionEndAt,
+            durationMins,
+            reason: null
+          }
+        });
+
+        if (willRun && sessionEndAt) {
+          chrome.alarms.create('sessionExpiry', { when: sessionEndAt });
+          await appendLog('info', `Session started (${durationMins}m)`);
+        } else {
+          chrome.alarms.clear('sessionExpiry').catch(() => {});
+          await appendLog('info', 'Session stopped by user');
+        }
+
+        const stats = await chrome.storage.local.get(STORAGE_KEYS.STATS);
+        const currentStats = { ...DEFAULT_STATS, ...(stats[STORAGE_KEYS.STATS] || {}) };
+        currentStats.sessionStart = willRun ? startedAt : null;
+        await chrome.storage.local.set({ [STORAGE_KEYS.STATS]: currentStats });
+
+        // Ensure content script is injected and ready in all open Instagram tabs
+        await injectIntoOpenTabs();
+        await broadcastState();
+
+        sendResponse({
+          isRunning: willRun,
+          startedAt,
+          sessionEndAt,
+          durationMins
+        });
+      }
+      else if (message.type === 'GET_STATS') {
+        const stats = await chrome.storage.local.get(STORAGE_KEYS.STATS);
+        sendResponse({ stats: stats[STORAGE_KEYS.STATS] || DEFAULT_STATS });
+      }
+      else if (message.type === 'SET_SETTINGS') {
+        const existing = await getSettings();
+        const merged = { ...DEFAULT_SETTINGS, ...existing, ...(message.settings || {}) };
+        await chrome.storage.local.set({ [STORAGE_KEYS.SETTINGS]: merged });
+        await broadcastSettings(merged);
+        sendResponse({ success: true, settings: merged });
+      }
+      else if (message.type === 'GET_SETTINGS') {
+        const settings = await getSettings();
+        sendResponse({ settings });
+      }
+      else if (message.type === 'GET_PREBUILT_COMMENTS') {
+        sendResponse({ comments: PREBUILT_COMMENTS });
+      }
+      else if (message.type === 'REQUEST_STOP' || message.type === 'ACTION_BLOCKED_DETECTED') {
+        console.log('Stopping automation loop:', message.reason || 'manual/blocked');
+        state.isRunning = false;
+        state.startedAt = null;
+        state.sessionEndAt = null;
+        chrome.alarms.clear('sessionExpiry').catch(() => {});
+
+        await chrome.storage.local.set({
+          [STORAGE_KEYS.STATE]: {
+            isRunning: false,
+            startedAt: null,
+            sessionEndAt: null,
+            reason: message.reason || 'stopped'
+          }
+        });
+        await appendLog(message.type === 'ACTION_BLOCKED_DETECTED' ? 'warn' : 'info', message.reason || 'Stopped');
+        await broadcastState();
+        sendResponse({ stopped: true });
+      }
+      else {
+        sendResponse({ error: 'Unknown message type' });
+      }
+    } catch (err) {
+      console.error('Background message error:', err);
+      sendResponse({ error: err.message });
+    }
+  })();
+  return true;
+});
+
+// Inject content script into any Instagram tabs that are already open
+async function injectIntoOpenTabs() {
+  try {
+    const tabs = await chrome.tabs.query({ url: ['https://*.instagram.com/*', 'https://instagram.com/*'] });
+    await Promise.all(tabs.map(tab => {
+      if (!tab.id) return Promise.resolve();
+      return chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        files: ['content.js']
+      }).catch(() => {});
+    }));
+  } catch (e) {
+    console.error('Tab injection failed:', e);
+  }
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  initializeStorage();
+  injectIntoOpenTabs();
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  initializeStorage();
+});
