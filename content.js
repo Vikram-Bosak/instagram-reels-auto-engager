@@ -118,15 +118,15 @@
     }
   }
 
-  async function sendLog(action, detail) {
+  async function sendLog(action, detail, url) {
     try {
-      await chrome.runtime.sendMessage({ type: 'LOG_EVENT', action, detail });
+      await chrome.runtime.sendMessage({ type: 'LOG_EVENT', action, detail, url: url || '' });
     } catch (e) {}
   }
 
-  async function sendAction(action, detail) {
+  async function sendAction(action, detail, url) {
     try {
-      return await chrome.runtime.sendMessage({ type: 'ACTION_TAKEN', action, detail });
+      return await chrome.runtime.sendMessage({ type: 'ACTION_TAKEN', action, detail, url: url || '' });
     } catch (e) {
       return null;
     }
@@ -501,6 +501,39 @@
     return (container.innerText || '').toLowerCase();
   }
 
+  function extractReelUrlFromPath(pathOrHref) {
+    if (!pathOrHref || typeof pathOrHref !== 'string') return '';
+    const m = pathOrHref.match(/\/(?:reel|reels|p)\/([A-Za-z0-9_-]+)/i);
+    if (!m || !m[1]) return '';
+    const code = m[1];
+    const ignored = new Set(['audio', 'videos', 'popular', 'effects', 'saved', 'explore']);
+    if (ignored.has(code.toLowerCase()) || code.length < 5) return '';
+    return `https://www.instagram.com/reel/${code}/`;
+  }
+
+  function getActiveReelUrl(container, video) {
+    if (container && container.querySelectorAll) {
+      for (const a of container.querySelectorAll('a[href]')) {
+        const u = extractReelUrlFromPath(a.getAttribute('href') || '');
+        if (u) return u;
+      }
+    }
+    const fromLoc = extractReelUrlFromPath(window.location.pathname);
+    if (fromLoc) return fromLoc;
+
+    if (video) {
+      const vRect = video.getBoundingClientRect();
+      for (const a of document.querySelectorAll('a[href*="/reel/"], a[href*="/reels/"], a[href*="/p/"]')) {
+        if (!isElementVisible(a) || a.closest('nav')) continue;
+        const aRect = a.getBoundingClientRect();
+        if (aRect.bottom < vRect.top - 100 || aRect.top > vRect.bottom + 100) continue;
+        const u = extractReelUrlFromPath(a.getAttribute('href') || '');
+        if (u) return u;
+      }
+    }
+    return window.location.href;
+  }
+
   function pickClosestVisibleButton(candidates, video) {
     const valid = candidates.filter(btn => {
       if (!btn || !isElementVisible(btn)) return false;
@@ -682,8 +715,15 @@
       if (!isAlive(token)) return { ok: false, reason: 'stopped' };
 
       const menuItems = Array.from(document.querySelectorAll(
-        'div[role="dialog"] button, div[role="dialog"] [role="button"], div[role="dialog"] [tabindex="0"], div[role="menu"] [role="menuitem"], div[role="menu"] button, [role="menuitem"], button, [role="button"]'
-      )).filter(el => isElementVisible(el) && !el.closest('nav'));
+        'div[role="dialog"] button, div[role="dialog"] [role="button"], div[role="dialog"] [tabindex="0"], div[role="dialog"] a, div[role="menu"] [role="menuitem"], div[role="menu"] button, [role="menuitem"], button, [role="button"], div[role="dialog"] div, div[role="dialog"] span'
+      )).filter(el => {
+        if (!isElementVisible(el) || el.closest('nav')) return false;
+        const tag = el.tagName.toLowerCase();
+        if ((tag === 'div' || tag === 'span') && !el.getAttribute('role') && !el.hasAttribute('tabindex')) {
+          return el.children.length === 0;
+        }
+        return true;
+      });
 
       const texts = [];
       for (const item of menuItems) {
@@ -1199,6 +1239,8 @@
     if (!isAlive(token)) return false;
 
     const container = getActiveReelContainer(video);
+    const getReelUrl = () => getActiveReelUrl(container, video);
+    const initialReelUrl = getReelUrl();
 
     // 1. Check Blacklist Keywords
     if (settings.blacklist.length > 0) {
@@ -1207,14 +1249,14 @@
       if (hit) {
         hudSetStatus(`Skipped (blacklist: ${hit})`, 'running');
         hudLog('info', `Blacklisted "${hit}" — skipping engagement`);
-        await sendLog('info', `Skipped reel (blacklist keyword: "${hit}")`);
+        await sendLog('info', `Skipped reel (blacklist keyword: "${hit}")`, initialReelUrl);
         await waitWithToken(randomDelay(1400, 2500), token);
         if (!isAlive(token)) return false;
         await advanceReel(token);
         if (!isAlive(token)) return false;
         reelCount++;
         sessionCounts.reels++;
-        await sendAction('reel');
+        await sendAction('reel', `Skipped reel #${reelCount}`, initialReelUrl);
         hudLog('reel', `Skipped reel #${reelCount}`);
         if (isAlive(token)) loopTimeout = setTimeout(() => processReel(token), 400);
         return true;
@@ -1348,7 +1390,7 @@
           await waitWithToken(450, token);
           const refreshedBtn = findLikeButton(container, video) || btn;
           if (isAlreadyLiked(refreshedBtn)) {
-            await sendAction('like', 'Liked reel');
+            await sendAction('like', 'Liked reel', getReelUrl() || initialReelUrl);
             sessionCounts.liked++;
             reelsSinceLike = 0;
             nextLikeGap = rollGap(settings.likeMinGap, settings.likeMaxGap, 3, 8);
@@ -1356,7 +1398,7 @@
           } else {
             await releaseAct('like');
             hudLog('warn', 'Like click did not register');
-            await sendLog('warn', 'Like click did not toggle button state');
+            await sendLog('warn', 'Like click did not toggle button state', getReelUrl() || initialReelUrl);
           }
         } else {
           await releaseAct('like');
@@ -1369,7 +1411,7 @@
       const slot = await reserveSlot('save');
       if (!slot.allowed) {
         hudLog('warn', `Save hourly limit reached (${slot.used}/${slot.limit})`);
-        await sendLog('warn', `Save skipped — hourly limit reached (${slot.used}/${slot.limit})`);
+        await sendLog('warn', `Save skipped — hourly limit reached (${slot.used}/${slot.limit})`, getReelUrl() || initialReelUrl);
       } else {
         await waitWithToken(randomDelay(300, 800), token);
         const btn = findSaveButton(container, video);
@@ -1395,7 +1437,7 @@
         }
 
         if (savedOk) {
-          await sendAction('save', 'Saved reel');
+          await sendAction('save', 'Saved reel', getReelUrl() || initialReelUrl);
           sessionCounts.saved++;
           reelsSinceSave = 0;
           nextSaveGap = rollGap(settings.saveMinGap, settings.saveMaxGap, 5, 12);
@@ -1405,7 +1447,7 @@
           reelsSinceSave = 0;
           nextSaveGap = rollGap(settings.saveMinGap, settings.saveMaxGap, 5, 12);
           hudLog('warn', saveFailReason);
-          await sendLog('warn', saveFailReason);
+          await sendLog('warn', saveFailReason, getReelUrl() || initialReelUrl);
         }
       }
     }
@@ -1415,7 +1457,7 @@
       const slot = await reserveSlot('follow');
       if (!slot.allowed) {
         hudLog('warn', `Follow hourly limit reached (${slot.used}/${slot.limit})`);
-        await sendLog('warn', `Follow skipped — hourly limit reached (${slot.used}/${slot.limit})`);
+        await sendLog('warn', `Follow skipped — hourly limit reached (${slot.used}/${slot.limit})`, getReelUrl() || initialReelUrl);
       } else {
         await waitWithToken(randomDelay(300, 800), token);
         const btn = findFollowButton(container, video);
@@ -1425,7 +1467,7 @@
           await waitWithToken(500, token);
           const nowText = (btn.innerText || btn.textContent || '').trim().toLowerCase();
           if (!btn.isConnected || nowText !== prevText) {
-            await sendAction('follow', 'Followed creator');
+            await sendAction('follow', 'Followed creator', getReelUrl() || initialReelUrl);
             sessionCounts.followed++;
             reelsSinceFollow = 0;
             nextFollowGap = rollGap(settings.followMinGap, settings.followMaxGap, 8, 25);
@@ -1433,7 +1475,7 @@
           } else {
             await releaseAct('follow');
             hudLog('warn', 'Follow click did not register');
-            await sendLog('warn', 'Follow button state did not change');
+            await sendLog('warn', 'Follow button state did not change', getReelUrl() || initialReelUrl);
           }
         } else {
           await releaseAct('follow');
@@ -1446,13 +1488,13 @@
       const slot = await reserveSlot('comment');
       if (!slot.allowed) {
         hudLog('warn', `Comment hourly limit reached (${slot.used}/${slot.limit})`);
-        await sendLog('warn', `Comment skipped — hourly limit reached (${slot.used}/${slot.limit})`);
+        await sendLog('warn', `Comment skipped — hourly limit reached (${slot.used}/${slot.limit})`, getReelUrl() || initialReelUrl);
       } else {
         const text = commentTexts[Math.floor(Math.random() * commentTexts.length)];
         hudLog('comment', `Typing: "${text}"`);
         const posted = await postComment(container, video, text, token);
         if (posted) {
-          await sendAction('comment', `Commented: "${text}"`);
+          await sendAction('comment', `Commented: "${text}"`, getReelUrl() || initialReelUrl);
           sessionCounts.commented++;
           reelsSinceComment = 0;
           nextCommentGap = rollGap(settings.commentMinGap, settings.commentMaxGap, 10, 30);
@@ -1479,13 +1521,15 @@
     await waitWithToken(remainingWatchMs, token);
     if (!isAlive(token)) return false;
 
+    const watchedReelUrl = getReelUrl() || initialReelUrl;
+
     // 9. Advance / Swipe Up
     await advanceReel(token);
     if (!isAlive(token)) return false;
 
     reelCount++;
     sessionCounts.reels++;
-    await sendAction('reel', `Watched reel #${reelCount} (${Math.round(targetPct)}%)`);
+    await sendAction('reel', `Watched reel #${reelCount} (${Math.round(targetPct)}%)`, watchedReelUrl);
     hudLog('reel', `Watched reel #${reelCount}`);
 
     // Schedule next reel loop

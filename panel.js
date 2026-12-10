@@ -522,7 +522,22 @@ document.addEventListener('DOMContentLoaded', () => {
     info: 'action-reel'
   };
 
-  function renderLog() {
+  let lastLogsSignature = '';
+
+  function formatShortReelLabel(url) {
+    const m = url.match(/\/(?:reel|reels|p)\/([A-Za-z0-9_-]+)/i);
+    if (m && m[1]) {
+      const code = m[1].length > 10 ? m[1].slice(0, 10) + '…' : m[1];
+      return `🔗 ${code}`;
+    }
+    return '🔗 Open Reel';
+  }
+
+  function renderLog(force = false) {
+    const sig = logEntries.map(e => e.id || `${e.time}|${e.action}|${e.detail}|${e.url || ''}`).join('\n');
+    if (!force && sig === lastLogsSignature) return;
+    lastLogsSignature = sig;
+
     actionLog.textContent = '';
     for (const entry of logEntries) {
       const row = document.createElement('div');
@@ -543,6 +558,22 @@ document.addEventListener('DOMContentLoaded', () => {
         detail.className = 'log-detail';
         detail.textContent = ' ' + entry.detail;
         row.appendChild(detail);
+      }
+
+      if (entry.url && /^https:\/\/(www\.)?instagram\.com\//i.test(entry.url)) {
+        const link = document.createElement('a');
+        link.className = 'log-link';
+        link.href = entry.url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.title = entry.url;
+        link.textContent = formatShortReelLabel(entry.url);
+        link.addEventListener('click', (e) => {
+          e.preventDefault();
+          chrome.tabs.create({ url: entry.url });
+        });
+        row.appendChild(document.createTextNode(' '));
+        row.appendChild(link);
       }
 
       actionLog.appendChild(row);

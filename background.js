@@ -195,14 +195,16 @@ async function readLogs() {
   return Array.isArray(res[STORAGE_KEYS.LOGS]) ? res[STORAGE_KEYS.LOGS] : [];
 }
 
-async function appendLog(action, detail) {
+async function appendLog(action, detail, url) {
   const logs = await readLogs();
+  const safeUrl = (typeof url === 'string' && /^https:\/\/(www\.)?instagram\.com\//i.test(url)) ? url : '';
   logs.unshift({
     id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     ts: Date.now(),
     time: new Date().toLocaleTimeString(),
     action: String(action || 'info'),
-    detail: String(detail || '')
+    detail: String(detail || ''),
+    url: safeUrl
   });
   if (logs.length > MAX_LOG_ENTRIES) logs.length = MAX_LOG_ENTRIES;
   await chrome.storage.local.set({ [STORAGE_KEYS.LOGS]: logs });
@@ -420,12 +422,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (message.type === 'ACTION_TAKEN') {
         const updatedStats = await updateStats(message.action);
         if (message.detail) {
-          await appendLog(message.action, message.detail);
+          await appendLog(message.action, message.detail, message.url);
         }
         sendResponse({ success: true, stats: updatedStats });
       }
       else if (message.type === 'LOG_EVENT') {
-        await appendLog(message.action || 'info', message.detail || '');
+        await appendLog(message.action || 'info', message.detail || '', message.url);
         sendResponse({ success: true });
       }
       else if (message.type === 'RELEASE_ACT') {
