@@ -109,6 +109,24 @@
     }
   }
 
+  let cachedTabId = null;
+  async function getMyTabId() {
+    if (cachedTabId !== null) return cachedTabId;
+    try {
+      const res = await chrome.runtime.sendMessage({ type: 'GET_TAB_IDENTITY' });
+      if (res && res.tabId) cachedTabId = res.tabId;
+    } catch (e) {}
+    return cachedTabId;
+  }
+
+  async function isAuthorizedTab(stateOrPayload) {
+    const targetId = stateOrPayload && stateOrPayload.activeTabId;
+    if (!targetId) return true;
+    const myId = await getMyTabId();
+    if (!myId) return true;
+    return myId === targetId;
+  }
+
   async function getState() {
     try {
       const result = await chrome.storage.local.get('ig_auto_state');
@@ -868,6 +886,16 @@
       return false;
     };
 
+    const waitUntilAdvanced = async (maxMs) => {
+      const steps = Math.ceil(maxMs / 150);
+      for (let i = 0; i < steps; i++) {
+        await waitWithToken(150, token);
+        if (!isAlive(token)) return true;
+        if (didAdvance()) return true;
+      }
+      return false;
+    };
+
     // Method 1: Click Instagram's Next/Down button if visible
     const nextButtons = [
       ...document.querySelectorAll('button[aria-label*="Next" i], button[aria-label*="Down" i], div[role="button"][aria-label*="Next" i], div[role="button"][aria-label*="Down" i]'),
@@ -875,19 +903,19 @@
     ].map(el => el.closest('button, [role="button"]') || el).filter(isElementVisible);
 
     if (nextButtons.length > 0) {
-      syntheticClick(nextButtons[0]);
-      await waitWithToken(650, token);
-      if (didAdvance() || !isAlive(token)) {
-        await waitWithToken(450, token);
+      nextButtons[0].click();
+      const moved = await waitUntilAdvanced(1650);
+      if (moved || !isAlive(token)) {
+        await waitWithToken(350, token);
         return true;
       }
     }
 
     // Method 2: ArrowDown key
     dispatchKey('ArrowDown', 40);
-    await waitWithToken(650, token);
-    if (didAdvance() || !isAlive(token)) {
-      await waitWithToken(450, token);
+    const movedByKey = await waitUntilAdvanced(1500);
+    if (movedByKey || !isAlive(token)) {
+      await waitWithToken(350, token);
       return true;
     }
 
@@ -896,9 +924,9 @@
     const scroller = video ? scrollableAncestor(video) : null;
     if (scroller) {
       scroller.scrollBy({ top: scroller.clientHeight || window.innerHeight, behavior: 'smooth' });
+    } else {
+      window.scrollBy({ top: window.innerHeight * 0.95, behavior: 'smooth' });
     }
-    window.scrollBy({ top: window.innerHeight * 0.95, behavior: 'smooth' });
-    dispatchKey('PageDown', 34);
     (document.querySelector('main') || document.body).dispatchEvent(new WheelEvent('wheel', {
       deltaY: 900,
       bubbles: true,
@@ -906,7 +934,7 @@
       composed: true
     }));
 
-    await waitWithToken(1000, token);
+    await waitWithToken(900, token);
     return true;
   }
 
@@ -1542,6 +1570,10 @@
   // --- START & STOP HANDLERS ---
   async function start(payload) {
     if (isRunning) return;
+    const st = await getState();
+    const allowed = await isAuthorizedTab(payload && payload.activeTabId ? payload : st);
+    if (!allowed) return;
+
     releasePauseLock();
     isRunning = true;
     isPaused = false;
@@ -1550,7 +1582,6 @@
     reelCount = 0;
 
     const settings = payload && payload.settings ? normalizeSettings(payload.settings) : await getSettings();
-    const st = await getState();
     const durationMins = settings.sessionDuration;
 
     const storedEnd = (payload && payload.sessionEndAt) || st.sessionEndAt;

@@ -357,17 +357,35 @@ async function broadcastState() {
   const stored = await chrome.storage.local.get([STORAGE_KEYS.STATE, STORAGE_KEYS.SETTINGS]);
   const stateObj = stored[STORAGE_KEYS.STATE] || {};
   const isRunning = stateObj.isRunning || false;
+  const activeTabId = stateObj.activeTabId || null;
   const settings = { ...DEFAULT_SETTINGS, ...(stored[STORAGE_KEYS.SETTINGS] || {}) };
 
   const tabs = await chrome.tabs.query({ url: ALL_TARGET_URLS });
   for (const tab of tabs) {
+    const shouldRunHere = isRunning && (!activeTabId || tab.id === activeTabId);
     chrome.tabs.sendMessage(tab.id, {
-      type: isRunning ? 'START' : 'STOP',
-      isRunning,
+      type: shouldRunHere ? 'START' : 'STOP',
+      isRunning: shouldRunHere,
+      activeTabId,
       startedAt: stateObj.startedAt || null,
       sessionEndAt: stateObj.sessionEndAt || null,
       settings
     }).catch(() => {});
+  }
+}
+
+async function pickTargetTabId() {
+  const isTargetUrl = (u) => typeof u === 'string' && /^https:\/\/([^/]+\.)?(instagram\.com|youtube\.com)\//i.test(u);
+  try {
+    const activeTabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    const activeTarget = activeTabs.find(t => t.id && isTargetUrl(t.url));
+    if (activeTarget) return activeTarget.id;
+
+    const allTabs = await chrome.tabs.query({ url: ALL_TARGET_URLS });
+    const preferred = allTabs.find(t => t.id && /\/(reels|reel|shorts)/i.test(t.url || '')) || allTabs[0];
+    return preferred ? preferred.id : null;
+  } catch (e) {
+    return null;
   }
 }
 
@@ -487,6 +505,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           dailyQuotas: daily.quotas
         });
       }
+      else if (message.type === 'GET_TAB_IDENTITY') {
+        sendResponse({ tabId: sender && sender.tab ? sender.tab.id : null });
+      }
       else if (message.type === 'GET_TIER') {
         sendResponse({ tier: 'pro', freeSessionMaxMinutes: 0 });
       }
@@ -498,6 +519,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const durationMins = Math.max(1, Number(settings.sessionDuration) || 15);
         const startedAt = willRun ? Date.now() : null;
         const sessionEndAt = willRun ? (startedAt + durationMins * 60 * 1000) : null;
+        const activeTabId = willRun ? await pickTargetTabId() : null;
 
         state.isRunning = willRun;
         state.startedAt = startedAt;
@@ -506,6 +528,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         await chrome.storage.local.set({
           [STORAGE_KEYS.STATE]: {
             isRunning: willRun,
+            activeTabId,
             startedAt,
             sessionEndAt,
             durationMins,

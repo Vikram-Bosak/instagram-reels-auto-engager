@@ -109,6 +109,24 @@
     }
   }
 
+  let cachedTabId = null;
+  async function getMyTabId() {
+    if (cachedTabId !== null) return cachedTabId;
+    try {
+      const res = await chrome.runtime.sendMessage({ type: 'GET_TAB_IDENTITY' });
+      if (res && res.tabId) cachedTabId = res.tabId;
+    } catch (e) {}
+    return cachedTabId;
+  }
+
+  async function isAuthorizedTab(stateOrPayload) {
+    const targetId = stateOrPayload && stateOrPayload.activeTabId;
+    if (!targetId) return true;
+    const myId = await getMyTabId();
+    if (!myId) return true;
+    return myId === targetId;
+  }
+
   async function getState() {
     try {
       const result = await chrome.storage.local.get('ig_auto_state');
@@ -925,25 +943,28 @@
   }
 
   async function postShortComment(container, text, token) {
-    const commentBtn = findCommentButton(container);
-    if (!commentBtn) {
-      hudLog('warn', 'Comment button not found');
-      await sendLog('warn', 'Comment button not found on this Short', getActiveShortUrl());
-      return false;
-    }
-
     try {
-      syntheticClick(commentBtn);
-      let panel = null;
-      for (let i = 0; i < 15; i++) {
-        if (!isAlive(token)) return false;
-        panel = getExpandedCommentsPanel();
-        if (panel) break;
-        await waitWithToken(200, token);
+      // Check if Comments panel is ALREADY open (opened by user or left open from previous comment)
+      let panel = getExpandedCommentsPanel();
+
+      if (!panel) {
+        const commentBtn = findCommentButton(container);
+        if (!commentBtn) {
+          hudLog('warn', 'Comment button not found');
+          await sendLog('warn', 'Comment button not found on this Short', getActiveShortUrl());
+          return false;
+        }
+        commentBtn.click();
+        for (let i = 0; i < 16; i++) {
+          if (!isAlive(token)) return false;
+          panel = getExpandedCommentsPanel();
+          if (panel) break;
+          await waitWithToken(200, token);
+        }
       }
 
       if (!panel) {
-        // Fallback: even if panel selector didn't match, check if Add a comment placeholder appeared
+        // Fallback: check if Add a comment placeholder appeared even without panel tag match
         const placeholderAppeared = clickYtCommentPlaceholder(null);
         if (!placeholderAppeared) {
           hudLog('warn', 'Comments panel did not open');
@@ -967,14 +988,12 @@
 
       if (!field) {
         hudLog('warn', 'Comment box not found');
-        await sendLog('warn', 'Comment box not found after clicking Add a comment', getActiveShortUrl());
-        await closeYtCommentsPanel(token);
+        await sendLog('warn', 'Comment box not found (panel stays open)', getActiveShortUrl());
         return false;
       }
 
       const typed = await typeNaturallyYt(field, text, token);
       if (!typed || !isAlive(token)) {
-        await closeYtCommentsPanel(token);
         return false;
       }
 
@@ -990,66 +1009,85 @@
       if (!submitBtn) {
         hudLog('warn', 'Comment submit button disabled/not found');
         await sendLog('warn', 'Could not find enabled Comment submit button', getActiveShortUrl());
-        await closeYtCommentsPanel(token);
         return false;
       }
 
-      syntheticClick(submitBtn);
+      submitBtn.click();
       for (let i = 0; i < 12; i++) {
         await waitWithToken(200, token);
         const curVal = field.value !== undefined ? field.value : (field.textContent || '');
         if (!field.isConnected || curVal.trim() === '') break;
       }
 
-      await closeYtCommentsPanel(token);
+      // Blur input so ArrowDown never gets trapped in comment box, but KEEP comments panel OPEN!
+      try { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); } catch (e) {}
       return true;
     } catch (e) {
-      await closeYtCommentsPanel(token);
       return false;
     }
   }
 
-  // --- ADVANCE TO NEXT SHORT ---
+  // --- ADVANCE TO NEXT SHORT (Single-video safe, never double-swipes) ---
   async function advanceShort(token) {
     hudLog('info', 'Swiping up to next Short...');
     const prevUrl = window.location.href;
+    const prevShortUrl = getActiveShortUrl();
     const prevActive = getActiveShortContainer();
 
     const didAdvance = () => {
       if (window.location.href !== prevUrl) return true;
+      if (getActiveShortUrl() !== prevShortUrl) return true;
       const nowActive = getActiveShortContainer();
       if (prevActive && nowActive && nowActive !== prevActive) return true;
       return false;
     };
 
+    const waitUntilAdvanced = async (maxMs) => {
+      const steps = Math.ceil(maxMs / 150);
+      for (let i = 0; i < steps; i++) {
+        await waitWithToken(150, token);
+        if (!isAlive(token)) return true;
+        if (didAdvance()) return true;
+      }
+      return false;
+    };
+
+    // Method 1: Single native .click() on Next Video down button, wait up to 1.95s before any fallback
     const downBtn = Array.from(document.querySelectorAll(
       '#navigation-button-down button, ytd-shorts button[aria-label*="Next video" i], button[aria-label*="Next video" i]'
     )).find(isElementVisible);
 
     if (downBtn) {
-      syntheticClick(downBtn);
-      await waitWithToken(650, token);
-      if (didAdvance() || !isAlive(token)) {
-        await waitWithToken(450, token);
+      downBtn.click();
+      const moved = await waitUntilAdvanced(1950);
+      if (moved || !isAlive(token)) {
+        await waitWithToken(350, token);
         return true;
       }
     }
 
+    // Method 2 (only if Method 1 did NOT advance): blur comment box/panel, focus player, press ArrowDown once
+    try {
+      if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+      const playerFocus = document.querySelector('ytd-shorts, #shorts-player, video');
+      if (playerFocus && playerFocus.focus) playerFocus.focus({ preventScroll: true });
+    } catch (e) {}
+
     dispatchKey('ArrowDown', 40);
-    await waitWithToken(650, token);
-    if (didAdvance() || !isAlive(token)) {
-      await waitWithToken(450, token);
+    const movedByKey = await waitUntilAdvanced(1650);
+    if (movedByKey || !isAlive(token)) {
+      await waitWithToken(350, token);
       return true;
     }
 
-    dispatchKey('PageDown', 34);
-    (document.querySelector('ytd-shorts') || document.body).dispatchEvent(new WheelEvent('wheel', {
-      deltaY: 900,
+    // Method 3 (last resort): single wheel event on player container
+    (document.querySelector('#shorts-container, ytd-shorts') || document.body).dispatchEvent(new WheelEvent('wheel', {
+      deltaY: 800,
       bubbles: true,
       cancelable: true,
       composed: true
     }));
-    await waitWithToken(900, token);
+    await waitWithToken(800, token);
     return true;
   }
 
@@ -1293,11 +1331,13 @@
         if (btn && isAlive(token)) {
           const prevText = (btn.innerText || btn.textContent || '').trim().toLowerCase();
           const prevLabel = (btn.getAttribute('aria-label') || '').trim().toLowerCase();
-          syntheticClick(btn);
-          await waitWithToken(600, token);
+          const subRenderer = btn.closest('ytd-subscribe-button-renderer');
+          btn.click();
+          await waitWithToken(800, token);
           const nowText = (btn.innerText || btn.textContent || '').trim().toLowerCase();
           const nowLabel = (btn.getAttribute('aria-label') || '').trim().toLowerCase();
-          if (!btn.isConnected || nowText !== prevText || nowLabel !== prevLabel) {
+          const isNowSub = !!(subRenderer && subRenderer.hasAttribute('subscribed'));
+          if (!btn.isConnected || isNowSub || nowText !== prevText || nowLabel !== prevLabel) {
             await sendAction('follow', 'Subscribed to channel', getActiveShortUrl());
             sessionCounts.followed++;
             shortsSinceFollow = 0;
@@ -1447,6 +1487,10 @@
   // --- START & STOP HANDLERS ---
   async function start(payload) {
     if (isRunning) return;
+    const st = await getState();
+    const allowed = await isAuthorizedTab(payload && payload.activeTabId ? payload : st);
+    if (!allowed) return;
+
     releasePauseLock();
     isRunning = true;
     isPaused = false;
@@ -1455,7 +1499,6 @@
     shortCount = 0;
 
     const settings = payload && payload.settings ? normalizeSettings(payload.settings) : await getSettings();
-    const st = await getState();
     const durationMins = settings.sessionDuration;
 
     const storedEnd = (payload && payload.sessionEndAt) || st.sessionEndAt;
