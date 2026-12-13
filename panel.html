@@ -231,7 +231,13 @@
 
     <!-- Action Log -->
     <div class="log-group">
-      <h2>📝 Action Log</h2>
+      <div class="section-header-flex" style="margin-bottom: 10px;">
+        <h2 style="margin-bottom: 0;">📝 Action Log</h2>
+        <div class="log-actions">
+          <button type="button" id="copyLogBtn" class="log-action-btn" title="Copy entire Action Log with video links">📋 Copy All</button>
+          <button type="button" id="clearLogBtn" class="log-action-btn subtle" title="Clear Action Log">🗑️ Clear</button>
+        </div>
+      </div>
       <div id="actionLog" class="log-container"></div>
     </div>
   </div>

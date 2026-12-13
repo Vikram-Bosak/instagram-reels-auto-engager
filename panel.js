@@ -71,6 +71,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const commentQuotaEl = document.getElementById('commentQuota');
 
   const actionLog = document.getElementById('actionLog');
+  const copyLogBtn = document.getElementById('copyLogBtn');
+  const clearLogBtn = document.getElementById('clearLogBtn');
 
   function showHint(text) {
     if (!hint) return;
@@ -464,7 +466,7 @@ document.addEventListener('DOMContentLoaded', () => {
         renderQuota(followQuotaEl, 'Follows this hour', response.followQuota);
         renderQuota(commentQuotaEl, 'Comments this hour', response.commentQuota);
         if (Array.isArray(response.logs)) {
-          logEntries = response.logs.slice(0, 50);
+          logEntries = response.logs.slice(0, 300);
           renderLog();
         }
       }
@@ -598,7 +600,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (response && response.stats) {
         stats = response.stats;
         if (Array.isArray(response.logs)) {
-          logEntries = response.logs.slice(0, 50);
+          logEntries = response.logs.slice(0, 300);
           renderLog();
         } else {
           const bump = (key, kind) => {
@@ -723,6 +725,97 @@ document.addEventListener('DOMContentLoaded', () => {
   followHourlyMax.addEventListener('change', saveSettings);
   commentHourlyMax.addEventListener('change', saveSettings);
   blacklist.addEventListener('input', saveSettings);
+
+  function buildCopyLogText() {
+    const header = [
+      '=== Reels & Shorts Auto-Engager — Action Log ===',
+      `Copied At: ${new Date().toLocaleString()}`,
+      `Stats: Reels/Shorts=${stats.reelsWatched || 0} | Liked=${stats.liked || 0} | Saved=${stats.saved || 0} | Followed/Sub=${stats.followed || 0} | Commented=${stats.commented || 0}`,
+      '--------------------------------------------------'
+    ];
+
+    if (!logEntries.length) {
+      header.push('(No log entries yet)');
+      return header.join('\n');
+    }
+
+    const lines = logEntries.map(entry => {
+      const kind = String(entry.action || 'info').toUpperCase();
+      const parts = [`[${entry.time || ''}] [${kind}]`];
+      if (entry.detail) parts.push(entry.detail);
+      if (entry.url) parts.push(`| ${entry.url}`);
+      return parts.join(' ');
+    });
+
+    const engaged = logEntries.filter(
+      e => e.url && ['like', 'save', 'follow', 'comment'].includes(String(e.action).toLowerCase())
+    );
+    const summary = [];
+    if (engaged.length) {
+      summary.push('');
+      summary.push('--- Engaged Video Links ---');
+      for (const e of engaged) {
+        const extra = e.detail ? ` (${e.detail})` : '';
+        summary.push(`[${String(e.action).toUpperCase()}]${extra}: ${e.url}`);
+      }
+    }
+
+    return [...header, ...lines, ...summary].join('\n');
+  }
+
+  async function copyTextToClipboard(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch (e) {}
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  if (copyLogBtn) {
+    copyLogBtn.addEventListener('click', async () => {
+      const text = buildCopyLogText();
+      const ok = await copyTextToClipboard(text);
+      if (ok) {
+        const orig = copyLogBtn.textContent;
+        copyLogBtn.textContent = '✅ Copied!';
+        copyLogBtn.classList.add('copied');
+        showHint(`📋 ${logEntries.length} लॉग एंट्रीज़ और वीडियो लिंक्स क्लिपबोर्ड पर कॉपी हो गए!`);
+        setTimeout(() => {
+          copyLogBtn.textContent = '📋 Copy All';
+          copyLogBtn.classList.remove('copied');
+        }, 2000);
+      } else {
+        showHint('⚠️ कॉपी करने में समस्या आई।');
+      }
+    });
+  }
+
+  if (clearLogBtn) {
+    clearLogBtn.addEventListener('click', async () => {
+      try {
+        await chrome.runtime.sendMessage({ type: 'CLEAR_LOGS' });
+        logEntries = [];
+        lastLogsSignature = '';
+        renderLog(true);
+        showHint('🗑️ Action Log साफ़ कर दिया गया है।');
+      } catch (e) {}
+    });
+  }
 
   // Initialize
   loadSettings();

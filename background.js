@@ -189,7 +189,7 @@ function hourlyLimitFor(settings, actionType) {
   return 0;
 }
 
-const MAX_LOG_ENTRIES = 100;
+const MAX_LOG_ENTRIES = 300;
 async function readLogs() {
   const res = await chrome.storage.local.get(STORAGE_KEYS.LOGS);
   return Array.isArray(res[STORAGE_KEYS.LOGS]) ? res[STORAGE_KEYS.LOGS] : [];
@@ -432,6 +432,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
       else if (message.type === 'LOG_EVENT') {
         await appendLog(message.action || 'info', message.detail || '', message.url);
+        sendResponse({ success: true });
+      }
+      else if (message.type === 'CLEAR_LOGS') {
+        await chrome.storage.local.set({ [STORAGE_KEYS.LOGS]: [] });
         sendResponse({ success: true });
       }
       else if (message.type === 'RELEASE_ACT') {
