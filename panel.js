@@ -330,6 +330,46 @@ document.addEventListener('DOMContentLoaded', () => {
     saveSettings();
   });
 
+  function parseCommentsFileContent(content) {
+    const items = [];
+    let cur = '';
+    let inQuotes = false;
+
+    for (let i = 0; i < content.length; i++) {
+      const ch = content[i];
+      if (inQuotes) {
+        if (ch === '"' && content[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else if (ch === '"') {
+          inQuotes = false;
+        } else {
+          cur += ch;
+        }
+      } else {
+        if (ch === '"') {
+          inQuotes = true;
+        } else if (ch === ',' || ch === '\n' || ch === '\r') {
+          const trimmed = cur.trim();
+          if (trimmed && !trimmed.startsWith('//') && !trimmed.startsWith('#')) {
+            items.push(trimmed);
+          }
+          cur = '';
+        } else {
+          cur += ch;
+        }
+      }
+    }
+    const last = cur.trim();
+    if (last && !last.startsWith('//') && !last.startsWith('#')) {
+      items.push(last);
+    }
+    if (items.length > 1 && /^(comment|comments)$/i.test(items[0])) {
+      items.shift();
+    }
+    return items;
+  }
+
   // CSV / TXT File Handling
   uploadCsvBtn.addEventListener('click', () => commentFileInput.click());
 
@@ -338,11 +378,9 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!file) return;
 
     const reader = new FileReader();
-    reader.onload = (event) => {
-      const content = event.target.result;
-      const lines = content.split(/\r?\n/)
-        .map(l => l.replace(/^["']|["']$/g, '').trim())
-        .filter(l => l.length > 0 && !l.startsWith('//') && !l.startsWith('#'));
+    reader.onload = async (event) => {
+      const content = String(event.target.result || '');
+      const lines = parseCommentsFileContent(content);
 
       if (lines.length === 0) {
         showHint('फ़ाइल में कोई वैध कमेंट नहीं मिला।');
@@ -352,9 +390,9 @@ document.addEventListener('DOMContentLoaded', () => {
       const existing = commentRowValues();
       const combined = Array.from(new Set([...existing, ...lines]));
       renderCommentRows(combined);
-      saveSettings();
+      await persistSettingsNow();
       updateCommentNote();
-      showHint(`सफलतापूर्वक ${lines.length} कमेंट्स लोड किए गए!`);
+      showHint(`सफलतापूर्वक ${lines.length} नए कमेंट्स जोड़ दिए गए! (कुल: ${combined.length})`);
       commentFileInput.value = '';
     };
     reader.readAsText(file);
@@ -367,7 +405,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const existing = commentRowValues();
         const combined = Array.from(new Set([...existing, ...res.comments]));
         renderCommentRows(combined);
-        saveSettings();
+        await persistSettingsNow();
         updateCommentNote();
         showHint(`${res.comments.length} प्रीबिल्ट इंसानी कमेंट्स लोड हो गए!`);
       }
