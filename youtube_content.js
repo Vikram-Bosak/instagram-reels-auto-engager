@@ -1,0 +1,1427 @@
+// Content script – runs on YouTube Shorts, automates watching, pacing, liking, saving, subscribing, and commenting
+
+(function() {
+  'use strict';
+
+  if (window.__ytShortsAutoEngagerLoaded) {
+    console.log('[YouTube Shorts Auto-Engager] Already loaded in this tab.');
+    return;
+  }
+  window.__ytShortsAutoEngagerLoaded = true;
+  console.log('[YouTube Shorts Auto-Engager] Content script initialized.');
+
+  let isRunning = false;
+  let isPaused = false;
+  let pauseLockActive = false;
+  let pauseLockInterval = null;
+  const mutedByLock = new WeakSet();
+  let runToken = 0;
+  let loopTimeout = null;
+  let activeSleepResolve = null;
+  let shortCount = 0;
+  let sessionStartedAt = null;
+  let sessionEndAt = null;
+  let cachedSettings = null;
+
+  // Human pacing and action gap counters
+  let shortsSinceLike = 0;
+  let nextLikeGap = 3;
+  let shortsSinceSave = 0;
+  let nextSaveGap = 5;
+  let shortsSinceFollow = 0;
+  let nextFollowGap = 8;
+  let shortsSinceComment = 0;
+  let nextCommentGap = 10;
+
+  const sessionCounts = { reels: 0, liked: 0, saved: 0, followed: 0, commented: 0 };
+
+  const DEFAULTS = {
+    sessionDuration: 15,
+    minWatchPercent: 25,
+    maxWatchPercent: 80,
+    scrollMin: 4000,
+    scrollMax: 9000,
+    likeProbability: 0.6,
+    likeMinGap: 3,
+    likeMaxGap: 8,
+    saveProbability: 0.25,
+    saveMinGap: 5,
+    saveMaxGap: 12,
+    followProbability: 0.15,
+    followMinGap: 8,
+    followMaxGap: 25,
+    commentProbability: 0.1,
+    commentMinGap: 10,
+    commentMaxGap: 30,
+    separateActions: true,
+    likeHourlyMax: 100,
+    saveHourlyMax: 40,
+    followHourlyMax: 15,
+    commentHourlyMax: 30,
+    blacklist: [],
+    commentTexts: []
+  };
+
+  function numOr(val, fallback) {
+    const n = Number(val);
+    return Number.isFinite(n) ? n : fallback;
+  }
+
+  function normalizeSettings(raw) {
+    const merged = { ...DEFAULTS, ...(raw || {}) };
+    merged.sessionDuration = Math.max(1, numOr(merged.sessionDuration, 15));
+    merged.minWatchPercent = Math.max(5, Math.min(95, numOr(merged.minWatchPercent, 25)));
+    merged.maxWatchPercent = Math.max(merged.minWatchPercent, Math.min(100, numOr(merged.maxWatchPercent, 80)));
+
+    merged.likeProbability = Math.max(0, Math.min(1, numOr(merged.likeProbability, 0.6)));
+    merged.saveProbability = Math.max(0, Math.min(1, numOr(merged.saveProbability, 0.25)));
+    merged.followProbability = Math.max(0, Math.min(1, numOr(merged.followProbability, 0.15)));
+    merged.commentProbability = Math.max(0, Math.min(1, numOr(merged.commentProbability, 0.1)));
+
+    const fixPair = (minVal, maxVal, defMin, defMax) => {
+      const a = Math.max(1, Math.round(numOr(minVal, defMin)));
+      const b = Math.max(1, Math.round(numOr(maxVal, defMax)));
+      return [Math.min(a, b), Math.max(a, b)];
+    };
+    [merged.likeMinGap, merged.likeMaxGap] = fixPair(merged.likeMinGap, merged.likeMaxGap, 3, 8);
+    [merged.saveMinGap, merged.saveMaxGap] = fixPair(merged.saveMinGap, merged.saveMaxGap, 5, 12);
+    [merged.followMinGap, merged.followMaxGap] = fixPair(merged.followMinGap, merged.followMaxGap, 8, 25);
+    [merged.commentMinGap, merged.commentMaxGap] = fixPair(merged.commentMinGap, merged.commentMaxGap, 10, 30);
+
+    merged.separateActions = merged.separateActions !== false;
+    merged.blacklist = Array.isArray(merged.blacklist)
+      ? merged.blacklist.map(s => String(s).trim().toLowerCase()).filter(Boolean)
+      : [];
+    merged.commentTexts = Array.isArray(merged.commentTexts)
+      ? merged.commentTexts.map(s => String(s).trim()).filter(Boolean)
+      : [];
+    return merged;
+  }
+
+  async function getSettings() {
+    try {
+      const result = await chrome.storage.local.get('ig_auto_settings');
+      cachedSettings = normalizeSettings(result.ig_auto_settings);
+      return cachedSettings;
+    } catch (e) {
+      cachedSettings = normalizeSettings(cachedSettings);
+      return cachedSettings;
+    }
+  }
+
+  async function getState() {
+    try {
+      const result = await chrome.storage.local.get('ig_auto_state');
+      return result.ig_auto_state || { isRunning: false };
+    } catch (e) {
+      return { isRunning: false };
+    }
+  }
+
+  async function sendLog(action, detail, url) {
+    try {
+      await chrome.runtime.sendMessage({ type: 'LOG_EVENT', action, detail, url: url || '' });
+    } catch (e) {}
+  }
+
+  async function sendAction(action, detail, url) {
+    try {
+      return await chrome.runtime.sendMessage({ type: 'ACTION_TAKEN', action, detail, url: url || '' });
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async function reserveSlot(action) {
+    try {
+      const response = await chrome.runtime.sendMessage({ type: 'CAN_ACT', action });
+      return response || { allowed: true };
+    } catch (e) {
+      return { allowed: true };
+    }
+  }
+
+  async function releaseAct(action) {
+    try {
+      await chrome.runtime.sendMessage({ type: 'RELEASE_ACT', action });
+    } catch (e) {}
+  }
+
+  async function requestStop(reason, isBlocked = false) {
+    stop();
+    hudSetStatus(`Stopped — ${reason || 'complete'}`, 'stopped');
+    try {
+      await chrome.runtime.sendMessage({
+        type: isBlocked ? 'ACTION_BLOCKED_DETECTED' : 'REQUEST_STOP',
+        reason: reason || 'stopped'
+      });
+    } catch (e) {}
+  }
+
+  function isOnShortsPage() {
+    return window.location.pathname.startsWith('/shorts');
+  }
+
+  // --- FLOATING IN-PAGE HUD ---
+  let hudContainer = null;
+  let hudEls = {};
+
+  function ensureHud() {
+    if (!isOnShortsPage()) {
+      if (hudContainer && hudContainer.isConnected) hudContainer.style.display = 'none';
+      return;
+    }
+    if (hudContainer && document.body && document.body.contains(hudContainer)) {
+      hudContainer.style.display = 'block';
+      return;
+    }
+    if (!document.body) return;
+    try {
+      hudContainer = document.createElement('div');
+      hudContainer.id = 'yt-shorts-auto-engager-hud';
+      Object.assign(hudContainer.style, {
+        position: 'fixed',
+        bottom: '20px',
+        left: '20px',
+        zIndex: '999999',
+        backgroundColor: 'rgba(20, 20, 20, 0.95)',
+        backdropFilter: 'blur(10px)',
+        border: '1px solid rgba(255, 255, 255, 0.15)',
+        borderRadius: '12px',
+        padding: '12px 16px',
+        color: '#fff',
+        fontFamily: '-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif',
+        fontSize: '12px',
+        boxShadow: '0 8px 32px rgba(0,0,0,0.5)',
+        minWidth: '230px',
+        pointerEvents: 'none',
+        transition: 'transform 0.2s ease'
+      });
+
+      hudContainer.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; border-bottom:1px solid #333; padding-bottom:6px;">
+          <strong style="color:#ff4b4b;">▶️ Shorts Engager</strong>
+          <span id="ytHudTimer" style="font-size:11px; color:#10b981; font-weight:700;">--:--</span>
+        </div>
+        <div style="font-size:11px; margin-bottom:6px; color:#bbb;" id="ytHudStatus">Status: Idle</div>
+        <div style="display:grid; grid-template-columns: repeat(5, 1fr); gap:6px; text-align:center; font-size:10px; margin-bottom:6px;">
+          <div><div style="font-weight:700; font-size:13px;" id="ytHudReels">0</div>Shorts</div>
+          <div><div style="font-weight:700; font-size:13px; color:#ff4b4b;" id="ytHudLiked">0</div>Like</div>
+          <div><div style="font-weight:700; font-size:13px; color:#f6ad55;" id="ytHudSaved">0</div>Save</div>
+          <div><div style="font-weight:700; font-size:13px; color:#3b82f6;" id="ytHudFollowed">0</div>Sub</div>
+          <div><div style="font-weight:700; font-size:13px; color:#10b981;" id="ytHudCommented">0</div>Cmnt</div>
+        </div>
+        <div style="font-size:10px; color:#888; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:220px;" id="ytHudLog">Ready</div>
+      `;
+
+      document.body.appendChild(hudContainer);
+      hudEls.status = hudContainer.querySelector('#ytHudStatus');
+      hudEls.timer = hudContainer.querySelector('#ytHudTimer');
+      hudEls.reels = hudContainer.querySelector('#ytHudReels');
+      hudEls.liked = hudContainer.querySelector('#ytHudLiked');
+      hudEls.saved = hudContainer.querySelector('#ytHudSaved');
+      hudEls.followed = hudContainer.querySelector('#ytHudFollowed');
+      hudEls.commented = hudContainer.querySelector('#ytHudCommented');
+      hudEls.log = hudContainer.querySelector('#ytHudLog');
+    } catch (e) {}
+  }
+
+  function hudSetStatus(text, tone) {
+    ensureHud();
+    if (hudEls.status) {
+      hudEls.status.textContent = text;
+      hudEls.status.style.color = tone === 'running' ? '#10b981' : (tone === 'stopped' ? '#ef4444' : '#bbb');
+    }
+    console.log(`[YT Shorts Auto-Engager] Status: ${text}`);
+  }
+
+  function hudLog(kind, text) {
+    ensureHud();
+    if (hudEls.log) hudEls.log.textContent = `[${kind.toUpperCase()}] ${text}`;
+    if (hudEls.reels) hudEls.reels.textContent = sessionCounts.reels;
+    if (hudEls.liked) hudEls.liked.textContent = sessionCounts.liked;
+    if (hudEls.saved) hudEls.saved.textContent = sessionCounts.saved;
+    if (hudEls.followed) hudEls.followed.textContent = sessionCounts.followed;
+    if (hudEls.commented) hudEls.commented.textContent = sessionCounts.commented;
+    console.log(`[YT Shorts Auto-Engager ${kind}] ${text}`);
+  }
+
+  function updateHudTimer() {
+    if (!isRunning || !sessionEndAt) {
+      if (hudEls.timer) hudEls.timer.textContent = '--:--';
+      return;
+    }
+    const remaining = Math.max(0, Math.floor((sessionEndAt - Date.now()) / 1000));
+    const mins = String(Math.floor(remaining / 60)).padStart(2, '0');
+    const secs = String(remaining % 60).padStart(2, '0');
+    if (hudEls.timer) hudEls.timer.textContent = `${mins}:${secs}`;
+
+    if (remaining <= 0 && isRunning) {
+      const minsDone = cachedSettings ? cachedSettings.sessionDuration : 15;
+      requestStop(`Session timer finished (${minsDone}m complete)`);
+    }
+  }
+  setInterval(updateHudTimer, 1000);
+
+  function randomDelay(min, max) {
+    const lo = Math.min(min, max);
+    const hi = Math.max(min, max);
+    return Math.floor(Math.random() * (hi - lo + 1)) + lo;
+  }
+
+  function waitWithToken(ms, token) {
+    return new Promise(resolve => {
+      if (!isRunning || token !== runToken) {
+        resolve(false);
+        return;
+      }
+      const finish = (ok) => {
+        if (activeSleepResolve === onCancel) activeSleepResolve = null;
+        resolve(ok);
+      };
+      const timer = setTimeout(() => finish(isRunning && token === runToken), ms);
+      const onCancel = () => {
+        clearTimeout(timer);
+        finish(false);
+      };
+      activeSleepResolve = onCancel;
+    });
+  }
+
+  function isAlive(token) {
+    return isRunning && !isPaused && token === runToken;
+  }
+
+  function isElementVisible(el) {
+    if (!el || !el.isConnected) return false;
+    if (hudContainer && (el === hudContainer || hudContainer.contains(el))) return false;
+    const style = getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) === 0) {
+      return false;
+    }
+    let rect = el.getBoundingClientRect();
+    if (style.display === 'contents' && el.firstElementChild) {
+      rect = el.firstElementChild.getBoundingClientRect();
+    }
+    if (rect.width <= 1 || rect.height <= 1) return false;
+    if (rect.bottom <= 0 || rect.top >= window.innerHeight) return false;
+    if (rect.right <= 0 || rect.left >= window.innerWidth) return false;
+    return true;
+  }
+
+  function syntheticClick(el) {
+    if (!el) return false;
+    const target = el.closest('button, [role="button"], a') || el;
+    const rect = target.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+
+    const clientX = rect.left + rect.width / 2;
+    const clientY = rect.top + rect.height / 2;
+    const pointerOpts = {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      view: window,
+      pointerId: 1,
+      pointerType: 'mouse',
+      isPrimary: true,
+      button: 0,
+      buttons: 1,
+      clientX,
+      clientY,
+      screenX: clientX,
+      screenY: clientY
+    };
+    const mouseOpts = {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      view: window,
+      button: 0,
+      buttons: 1,
+      clientX,
+      clientY,
+      screenX: clientX,
+      screenY: clientY
+    };
+    target.dispatchEvent(new PointerEvent('pointerover', pointerOpts));
+    target.dispatchEvent(new PointerEvent('pointerdown', pointerOpts));
+    target.dispatchEvent(new MouseEvent('mousedown', mouseOpts));
+    target.dispatchEvent(new PointerEvent('pointerup', { ...pointerOpts, buttons: 0 }));
+    target.dispatchEvent(new MouseEvent('mouseup', { ...mouseOpts, buttons: 0 }));
+    target.click();
+    return true;
+  }
+
+  function dispatchKey(key, keyCode) {
+    const opts = { key, code: key, keyCode, which: keyCode, bubbles: true, cancelable: true, composed: true };
+    (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', opts));
+    document.dispatchEvent(new KeyboardEvent('keydown', opts));
+    window.dispatchEvent(new KeyboardEvent('keydown', opts));
+    setTimeout(() => {
+      (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keyup', opts));
+      document.dispatchEvent(new KeyboardEvent('keyup', opts));
+      window.dispatchEvent(new KeyboardEvent('keyup', opts));
+    }, 50);
+  }
+
+  // --- SAFETY / BOT DETECTION ---
+  function detectActionBlocked() {
+    const href = window.location.href.toLowerCase();
+    if (href.includes('accounts.google.com') || href.includes('/sorry/')) {
+      return 'YouTube sign-in or verification redirect detected';
+    }
+    const blockPhrases = [
+      "confirm you're not a bot",
+      'sign in to confirm',
+      'unusual traffic',
+      'verify it’s you',
+      "verify it's you"
+    ];
+    for (const dlg of document.querySelectorAll('tp-yt-paper-dialog, ytd-popup-container tp-yt-paper-dialog, div[role="dialog"]')) {
+      if (!isElementVisible(dlg)) continue;
+      const txt = (dlg.innerText || '').toLowerCase();
+      for (const phrase of blockPhrases) {
+        if (txt.includes(phrase)) {
+          return `YouTube verification prompt detected ("${phrase}")`;
+        }
+      }
+    }
+    return null;
+  }
+
+  // --- YOUTUBE SHORTS CONTAINER, VIDEO, URL ---
+  function getActiveShortContainer() {
+    const active = document.querySelector('ytd-reel-video-renderer[is-active], .reel-video-in-sequence[is-active]');
+    if (active && isElementVisible(active)) return active;
+
+    const renderers = Array.from(document.querySelectorAll('ytd-reel-video-renderer'));
+    const vh = window.innerHeight;
+    let best = null;
+    let bestOverlap = 0;
+    for (const r of renderers) {
+      const rect = r.getBoundingClientRect();
+      const overlap = Math.max(0, Math.min(rect.bottom, vh) - Math.max(rect.top, 0));
+      if (overlap > bestOverlap) {
+        bestOverlap = overlap;
+        best = r;
+      }
+    }
+    return best || document.querySelector('ytd-shorts') || document.body;
+  }
+
+  function findVisibleVideo(container) {
+    const scope = container || getActiveShortContainer() || document;
+    const videos = Array.from(scope.querySelectorAll('video'));
+    const allVideos = videos.length ? videos : Array.from(document.querySelectorAll('video'));
+    const vh = window.innerHeight;
+    const vw = window.innerWidth;
+    let best = null;
+    let bestScore = -1;
+    for (const v of allVideos) {
+      const rect = v.getBoundingClientRect();
+      const visH = Math.max(0, Math.min(rect.bottom, vh) - Math.max(rect.top, 0));
+      const visW = Math.max(0, Math.min(rect.right, vw) - Math.max(rect.left, 0));
+      const area = visH * visW;
+      if (area <= 0) continue;
+      const score = area + (!v.paused && v.readyState >= 2 ? 5000 : 0);
+      if (score > bestScore) {
+        bestScore = score;
+        best = v;
+      }
+    }
+    return best;
+  }
+
+  function getActiveShortUrl() {
+    const m = window.location.pathname.match(/^\/shorts\/([A-Za-z0-9_-]+)/i);
+    if (m && m[1]) {
+      return `https://www.youtube.com/shorts/${m[1]}`;
+    }
+    return window.location.href;
+  }
+
+  function getShortText(container) {
+    if (!container) return '';
+    return (container.innerText || '').toLowerCase();
+  }
+
+  // --- YOUTUBE SHORTS ACTION FINDERS ---
+  function findLikeButton(container) {
+    const root = container || getActiveShortContainer();
+    const selectors = [
+      '#like-button button',
+      'like-button-view-model button',
+      'ytd-toggle-button-renderer#like-button button',
+      'button[aria-label*="like this video" i]',
+      'button[aria-label*="I like this" i]',
+      'button[aria-label="Like" i]'
+    ];
+    for (const sel of selectors) {
+      for (const btn of root.querySelectorAll(sel)) {
+        const label = (btn.getAttribute('aria-label') || '').toLowerCase();
+        if (label.includes('dislike')) continue;
+        if (isElementVisible(btn)) return btn;
+      }
+    }
+    return null;
+  }
+
+  function isAlreadyLiked(btn) {
+    if (!btn) return false;
+    if (btn.getAttribute('aria-pressed') === 'true') return true;
+    const label = (btn.getAttribute('aria-label') || '').toLowerCase();
+    if (label.includes('unlike') || label.includes('remove like')) return true;
+    return false;
+  }
+
+  const SUB_EXACT_TEXTS = new Set([
+    'subscribe', 'सदस्यता लें', 'सब्सक्राइब करें', 'suscribirse', 's’abonner', "s'abonner", 'abonnieren', 'iscriviti'
+  ]);
+
+  function findSubscribeButton(container) {
+    const root = container || getActiveShortContainer();
+    const selectors = [
+      'ytd-subscribe-button-renderer button',
+      'yt-subscribe-button-view-model button',
+      'button[aria-label^="Subscribe" i]'
+    ];
+    for (const sel of selectors) {
+      for (const btn of root.querySelectorAll(sel)) {
+        if (!isElementVisible(btn)) continue;
+        const txt = (btn.innerText || btn.textContent || '').trim().toLowerCase();
+        const label = (btn.getAttribute('aria-label') || '').trim().toLowerCase();
+        if (txt.includes('subscribed') || txt.includes('सदस्यता ली') || label.startsWith('unsubscribe')) continue;
+        if (SUB_EXACT_TEXTS.has(txt) || label.startsWith('subscribe')) return btn;
+      }
+    }
+    return null;
+  }
+
+  function findMoreButton(container) {
+    const root = container || getActiveShortContainer();
+    const selectors = [
+      '#menu button',
+      'ytd-menu-renderer button',
+      'button[aria-label*="More actions" i]',
+      'button[aria-label*="Action menu" i]',
+      'button[aria-label="More" i]'
+    ];
+    for (const sel of selectors) {
+      for (const btn of root.querySelectorAll(sel)) {
+        if (isElementVisible(btn)) return btn;
+      }
+    }
+    return null;
+  }
+
+  function findDirectSaveButton(container) {
+    const root = container || getActiveShortContainer();
+    for (const btn of root.querySelectorAll('button[aria-label*="Save" i], button[aria-label*="Playlist" i]')) {
+      if (isElementVisible(btn)) return btn;
+    }
+    return null;
+  }
+
+  async function saveActiveShort(container, token) {
+    const directBtn = findDirectSaveButton(container);
+    if (directBtn) {
+      syntheticClick(directBtn);
+      await waitWithToken(600, token);
+      // Handle playlist dialog if opened, or direct save
+      return await handlePlaylistDialogIfOpen(token, true);
+    }
+
+    const moreBtn = findMoreButton(container);
+    if (!moreBtn) {
+      return { ok: false, reason: 'More (•••) menu button not found on this Short' };
+    }
+
+    syntheticClick(moreBtn);
+    let saveMenuItem = null;
+    let seenTexts = [];
+
+    for (let i = 0; i < 10; i++) {
+      await waitWithToken(150, token);
+      if (!isAlive(token)) return { ok: false, reason: 'stopped' };
+
+      const items = Array.from(document.querySelectorAll(
+        'tp-yt-iron-dropdown ytd-menu-popup-renderer ytd-menu-service-item-renderer, ytd-menu-popup-renderer tp-yt-paper-item, yt-list-item-view-model, [role="menuitem"], tp-yt-iron-dropdown button'
+      )).filter(isElementVisible);
+
+      const texts = [];
+      for (const item of items) {
+        const txt = (item.innerText || item.textContent || '').trim().toLowerCase();
+        if (txt && txt.length <= 45 && !texts.includes(txt)) texts.push(txt);
+        if (!saveMenuItem && (txt.includes('save to playlist') || txt === 'save' || txt.includes('प्लेलिस्ट में सेव') || txt.includes('सेव करें')) && !txt.includes('offline') && !txt.includes('download')) {
+          saveMenuItem = item;
+        }
+      }
+      if (texts.length) seenTexts = texts;
+      if (saveMenuItem) break;
+    }
+
+    if (!saveMenuItem) {
+      dispatchKey('Escape', 27);
+      await waitWithToken(350, token);
+      const preview = seenTexts.slice(0, 6).join(', ') || 'none';
+      return { ok: false, reason: `Short menu has no Save option (items: ${preview})` };
+    }
+
+    syntheticClick(saveMenuItem);
+    await waitWithToken(500, token);
+    return await handlePlaylistDialogIfOpen(token, false);
+  }
+
+  async function handlePlaylistDialogIfOpen(token, assumeSavedIfNoDialog) {
+    let dialog = null;
+    for (let i = 0; i < 12; i++) {
+      if (!isAlive(token)) return { ok: false, reason: 'stopped' };
+      dialog = Array.from(document.querySelectorAll(
+        'ytd-add-to-playlist-renderer, tp-yt-paper-dialog, yt-sheet-view-model, div[role="dialog"]'
+      )).find(el => {
+        if (!isElementVisible(el)) return false;
+        const txt = (el.innerText || '').toLowerCase();
+        return txt.includes('save') || txt.includes('watch later') || txt.includes('playlist') || txt.includes('बाद में देखें');
+      });
+      if (dialog) break;
+      await waitWithToken(150, token);
+    }
+
+    if (!dialog) {
+      if (assumeSavedIfNoDialog) return { ok: true, reason: 'Saved Short' };
+      return { ok: false, reason: 'Save playlist dialog did not open' };
+    }
+
+    const options = Array.from(dialog.querySelectorAll(
+      'ytd-playlist-add-to-option-renderer, toggleable-list-item-view-model, tp-yt-paper-checkbox, [role="checkbox"], input[type="checkbox"]'
+    )).filter(isElementVisible);
+
+    // Prefer "Watch later" / "बाद में देखें", otherwise first playlist option
+    let targetOpt = options.find(opt => {
+      const t = (opt.innerText || opt.textContent || '').toLowerCase();
+      return t.includes('watch later') || t.includes('बाद में देखें');
+    }) || options[0];
+
+    if (!targetOpt) {
+      dispatchKey('Escape', 27);
+      await waitWithToken(300, token);
+      return { ok: false, reason: 'No playlist checkbox found in Save dialog' };
+    }
+
+    const isChecked = (el) => {
+      if (!el) return false;
+      if (el.checked === true) return true;
+      if (el.getAttribute('aria-checked') === 'true') return true;
+      if (el.hasAttribute('checked')) return true;
+      const innerCheck = el.querySelector('[aria-checked="true"], input[type="checkbox"]:checked, tp-yt-paper-checkbox[checked]');
+      return !!innerCheck;
+    };
+
+    let savedOk = false;
+    if (isChecked(targetOpt)) {
+      savedOk = true;
+    } else {
+      const clickTarget = targetOpt.querySelector('tp-yt-paper-checkbox, [role="checkbox"], input[type="checkbox"]') || targetOpt;
+      syntheticClick(clickTarget);
+      await waitWithToken(550, token);
+      savedOk = isChecked(targetOpt);
+    }
+
+    // Close playlist dialog
+    const closeBtn = Array.from(dialog.querySelectorAll('#close-button button, button[aria-label*="Close" i], button[aria-label*="बंद" i]'))
+      .find(isElementVisible);
+    if (closeBtn) {
+      syntheticClick(closeBtn);
+    } else {
+      dispatchKey('Escape', 27);
+    }
+    await waitWithToken(350, token);
+
+    return savedOk
+      ? { ok: true, reason: 'Saved Short to Watch later / playlist' }
+      : { ok: false, reason: 'Playlist checkbox state did not toggle' };
+  }
+
+  // --- YOUTUBE SHORTS COMMENT ---
+  function findCommentButton(container) {
+    const root = container || getActiveShortContainer();
+    const selectors = [
+      '#comments-button button',
+      'ytd-button-renderer#comments-button button',
+      'button[aria-label*="comment" i]',
+      'button[aria-label*="टिप्पणी" i]'
+    ];
+    for (const sel of selectors) {
+      for (const btn of root.querySelectorAll(sel)) {
+        if (isElementVisible(btn)) return btn;
+      }
+    }
+    return null;
+  }
+
+  function getExpandedCommentsPanel() {
+    const panels = document.querySelectorAll(
+      'ytd-engagement-panel-section-list-renderer[visibility="ENGAGEMENT_PANEL_VISIBILITY_EXPANDED"]'
+    );
+    for (const p of panels) {
+      if (isElementVisible(p)) return p;
+    }
+    return null;
+  }
+
+  function findYtCommentInput(panel) {
+    const scope = panel || getExpandedCommentsPanel() || document;
+    const selectors = [
+      '#contenteditable-root[contenteditable="true"]',
+      'div[contenteditable="true"][aria-label*="comment" i]',
+      'div[contenteditable="true"]'
+    ];
+    for (const sel of selectors) {
+      for (const el of scope.querySelectorAll(sel)) {
+        if (isElementVisible(el)) return el;
+      }
+    }
+    return null;
+  }
+
+  function clickYtCommentPlaceholder(panel) {
+    const scope = panel || getExpandedCommentsPanel() || document;
+    const selectors = [
+      '#placeholder-area',
+      '#simplebox-placeholder',
+      'ytd-comment-simplebox-renderer #placeholder-area',
+      'div[aria-label*="Add a comment" i]'
+    ];
+    for (const sel of selectors) {
+      for (const el of scope.querySelectorAll(sel)) {
+        if (isElementVisible(el)) {
+          syntheticClick(el);
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function findYtPostButton(panel) {
+    const scope = panel || getExpandedCommentsPanel() || document;
+    const selectors = [
+      '#submit-button button',
+      'ytd-button-renderer#submit-button button',
+      'button[aria-label="Comment" i]',
+      'button[aria-label*="टिप्पणी" i]'
+    ];
+    for (const sel of selectors) {
+      for (const btn of scope.querySelectorAll(sel)) {
+        if (!isElementVisible(btn)) continue;
+        if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
+        return btn;
+      }
+    }
+    return null;
+  }
+
+  async function typeNaturallyYt(field, text, token) {
+    try { window.focus(); } catch (e) {}
+    field.focus();
+    syntheticClick(field);
+    await waitWithToken(250, token);
+    if (!isAlive(token)) return false;
+
+    try {
+      const sel = window.getSelection();
+      if (sel) {
+        const range = document.createRange();
+        range.selectNodeContents(field);
+        range.collapse(false);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+    } catch (e) {}
+
+    for (const ch of text) {
+      if (!isAlive(token)) return false;
+      const before = field.textContent || '';
+      const execOk = document.execCommand('insertText', false, ch);
+      const after = field.textContent || '';
+      if (!execOk || after === before) {
+        try {
+          const dt = new DataTransfer();
+          const remaining = text.slice(text.indexOf(ch));
+          dt.setData('text/plain', remaining);
+          field.dispatchEvent(new ClipboardEvent('paste', {
+            clipboardData: dt,
+            bubbles: true,
+            cancelable: true
+          }));
+        } catch (e) {}
+        field.dispatchEvent(new InputEvent('input', {
+          bubbles: true,
+          inputType: 'insertText',
+          data: text
+        }));
+        break;
+      }
+      await waitWithToken(randomDelay(30, 80), token);
+    }
+    return true;
+  }
+
+  async function closeYtCommentsPanel(token) {
+    const panel = getExpandedCommentsPanel();
+    if (!panel) return;
+    const closeBtn = Array.from(panel.querySelectorAll('#visibility-button button, button[aria-label="Close" i], button[aria-label*="बंद" i]'))
+      .find(isElementVisible);
+    if (closeBtn) {
+      syntheticClick(closeBtn);
+      await waitWithToken(400, token);
+      return;
+    }
+    dispatchKey('Escape', 27);
+    await waitWithToken(350, token);
+  }
+
+  async function postShortComment(container, text, token) {
+    const commentBtn = findCommentButton(container);
+    if (!commentBtn) {
+      hudLog('warn', 'Comment button not found');
+      await sendLog('warn', 'Comment button not found on this Short', getActiveShortUrl());
+      return false;
+    }
+
+    try {
+      syntheticClick(commentBtn);
+      let panel = null;
+      for (let i = 0; i < 15; i++) {
+        if (!isAlive(token)) return false;
+        panel = getExpandedCommentsPanel();
+        if (panel) break;
+        await waitWithToken(200, token);
+      }
+
+      if (!panel) {
+        hudLog('warn', 'Comments panel did not open');
+        await sendLog('warn', 'Comments panel did not open on this Short', getActiveShortUrl());
+        return false;
+      }
+
+      let field = findYtCommentInput(panel);
+      if (!field) {
+        clickYtCommentPlaceholder(panel);
+        for (let i = 0; i < 10; i++) {
+          await waitWithToken(200, token);
+          if (!isAlive(token)) return false;
+          field = findYtCommentInput(panel);
+          if (field) break;
+        }
+      }
+
+      if (!field) {
+        hudLog('warn', 'Comment box disabled or sign-in required');
+        await sendLog('warn', 'Comment box not available on this Short', getActiveShortUrl());
+        await closeYtCommentsPanel(token);
+        return false;
+      }
+
+      const typed = await typeNaturallyYt(field, text, token);
+      if (!typed || !isAlive(token)) {
+        await closeYtCommentsPanel(token);
+        return false;
+      }
+
+      await waitWithToken(randomDelay(400, 800), token);
+
+      let submitBtn = null;
+      for (let i = 0; i < 10; i++) {
+        submitBtn = findYtPostButton(panel);
+        if (submitBtn) break;
+        await waitWithToken(150, token);
+      }
+
+      if (!submitBtn) {
+        hudLog('warn', 'Comment submit button disabled/not found');
+        await sendLog('warn', 'Could not find enabled Comment submit button', getActiveShortUrl());
+        await closeYtCommentsPanel(token);
+        return false;
+      }
+
+      syntheticClick(submitBtn);
+      for (let i = 0; i < 12; i++) {
+        await waitWithToken(200, token);
+        if (!field.isConnected || (field.textContent || '').trim() === '') break;
+      }
+
+      await closeYtCommentsPanel(token);
+      return true;
+    } catch (e) {
+      await closeYtCommentsPanel(token);
+      return false;
+    }
+  }
+
+  // --- ADVANCE TO NEXT SHORT ---
+  async function advanceShort(token) {
+    hudLog('info', 'Swiping up to next Short...');
+    const prevUrl = window.location.href;
+    const prevActive = getActiveShortContainer();
+
+    const didAdvance = () => {
+      if (window.location.href !== prevUrl) return true;
+      const nowActive = getActiveShortContainer();
+      if (prevActive && nowActive && nowActive !== prevActive) return true;
+      return false;
+    };
+
+    const downBtn = Array.from(document.querySelectorAll(
+      '#navigation-button-down button, ytd-shorts button[aria-label*="Next video" i], button[aria-label*="Next video" i]'
+    )).find(isElementVisible);
+
+    if (downBtn) {
+      syntheticClick(downBtn);
+      await waitWithToken(650, token);
+      if (didAdvance() || !isAlive(token)) {
+        await waitWithToken(450, token);
+        return true;
+      }
+    }
+
+    dispatchKey('ArrowDown', 40);
+    await waitWithToken(650, token);
+    if (didAdvance() || !isAlive(token)) {
+      await waitWithToken(450, token);
+      return true;
+    }
+
+    dispatchKey('PageDown', 34);
+    (document.querySelector('ytd-shorts') || document.body).dispatchEvent(new WheelEvent('wheel', {
+      deltaY: 900,
+      bubbles: true,
+      cancelable: true,
+      composed: true
+    }));
+    await waitWithToken(900, token);
+    return true;
+  }
+
+  // --- HELPER: RESOLVE GAP ---
+  function rollGap(minVal, maxVal, defMin, defMax) {
+    const a = Math.max(1, Math.round(numOr(minVal, defMin)));
+    const b = Math.max(1, Math.round(numOr(maxVal, defMax)));
+    return randomDelay(Math.min(a, b), Math.max(a, b));
+  }
+
+  // --- PROCESS SINGLE SHORT ---
+  async function processShort(token) {
+    if (!isAlive(token)) return false;
+
+    const blockedReason = detectActionBlocked();
+    if (blockedReason) {
+      hudLog('warn', blockedReason);
+      await requestStop(blockedReason, true);
+      return false;
+    }
+
+    if (!isOnShortsPage()) {
+      ensureHud();
+      await waitWithToken(3000, token);
+      if (isAlive(token)) loopTimeout = setTimeout(() => processShort(token), 300);
+      return false;
+    }
+
+    const settings = await getSettings();
+    let container = getActiveShortContainer();
+    let video = findVisibleVideo(container);
+    for (let i = 0; i < 6 && !video && isAlive(token); i++) {
+      await waitWithToken(300, token);
+      container = getActiveShortContainer();
+      video = findVisibleVideo(container);
+    }
+    if (!isAlive(token)) return false;
+
+    if (!video) {
+      await advanceShort(token);
+      if (isAlive(token)) loopTimeout = setTimeout(() => processShort(token), 400);
+      return false;
+    }
+
+    for (let i = 0; i < 4 && (!Number.isFinite(video.duration) || video.duration <= 0) && isAlive(token); i++) {
+      await waitWithToken(250, token);
+    }
+    if (!isAlive(token)) return false;
+
+    container = getActiveShortContainer();
+    const initialShortUrl = getActiveShortUrl();
+
+    // 1. Check Blacklist Keywords
+    if (settings.blacklist.length > 0) {
+      const txt = getShortText(container);
+      const hit = settings.blacklist.find(kw => txt.includes(kw));
+      if (hit) {
+        hudSetStatus(`Skipped (blacklist: ${hit})`, 'running');
+        hudLog('info', `Blacklisted "${hit}" — skipping engagement`);
+        await sendLog('info', `Skipped Short (blacklist keyword: "${hit}")`, initialShortUrl);
+        await waitWithToken(randomDelay(1400, 2500), token);
+        if (!isAlive(token)) return false;
+        await advanceShort(token);
+        if (!isAlive(token)) return false;
+        shortCount++;
+        sessionCounts.reels++;
+        await sendAction('reel', `Skipped Short #${shortCount}`, initialShortUrl);
+        if (isAlive(token)) loopTimeout = setTimeout(() => processShort(token), 400);
+        return true;
+      }
+    }
+
+    // 2. Calculate Human Watch Time Percentage
+    const minPct = settings.minWatchPercent;
+    const maxPct = settings.maxWatchPercent;
+    let targetPct;
+    const rPct = Math.random();
+    if (rPct < 0.4) {
+      targetPct = randomDelay(minPct, Math.min(maxPct, minPct + 15));
+    } else if (rPct < 0.8) {
+      targetPct = randomDelay(Math.min(maxPct, minPct + 15), Math.min(maxPct, minPct + 35));
+    } else {
+      targetPct = randomDelay(Math.min(maxPct, minPct + 35), maxPct);
+    }
+
+    let targetDwellMs = 6000;
+    if (video && Number.isFinite(video.duration) && video.duration > 2) {
+      targetDwellMs = Math.round((video.duration * (targetPct / 100)) * 1000);
+      targetDwellMs = Math.max(2500, Math.min(60000, targetDwellMs));
+    } else {
+      targetDwellMs = randomDelay(settings.scrollMin || 4000, settings.scrollMax || 9000);
+    }
+
+    const shortStartMs = Date.now();
+    hudSetStatus(`Watching ${Math.round(targetPct)}% (~${Math.round(targetDwellMs / 1000)}s)`, 'running');
+
+    const preActWaitMs = Math.max(1000, Math.min(targetDwellMs * 0.5, randomDelay(1200, Math.max(1400, Math.round(targetDwellMs * 0.55)))));
+    await waitWithToken(preActWaitMs, token);
+    if (!isAlive(token)) return false;
+
+    // 3. Decision Engine
+    shortsSinceLike++;
+    shortsSinceSave++;
+    shortsSinceFollow++;
+    shortsSinceComment++;
+
+    const isActionEligible = (since, nextGap, maxGap, prob) => {
+      if (prob <= 0) return false;
+      if (maxGap <= 1) return Math.random() < prob;
+      return since >= nextGap;
+    };
+
+    const wantLike = isActionEligible(shortsSinceLike, nextLikeGap, settings.likeMaxGap, settings.likeProbability);
+    const wantSave = isActionEligible(shortsSinceSave, nextSaveGap, settings.saveMaxGap, settings.saveProbability);
+    const wantFollow = isActionEligible(shortsSinceFollow, nextFollowGap, settings.followMaxGap, settings.followProbability);
+    const wantComment = settings.commentTexts.length > 0 && isActionEligible(shortsSinceComment, nextCommentGap, settings.commentMaxGap, settings.commentProbability);
+
+    const likeBtnCandidate = wantLike ? findLikeButton(container) : null;
+    const saveCandidate = wantSave ? (findDirectSaveButton(container) || findMoreButton(container)) : null;
+    const subBtnCandidate = wantFollow ? findSubscribeButton(container) : null;
+    const commentBtnCandidate = wantComment ? findCommentButton(container) : null;
+
+    const canLikeHere = !!(likeBtnCandidate && !isAlreadyLiked(likeBtnCandidate));
+    const canSaveHere = !!saveCandidate;
+    const canFollowHere = !!subBtnCandidate;
+    const canCommentHere = !!commentBtnCandidate;
+
+    if (wantSave && !canSaveHere) {
+      await sendLog('info', 'Save skipped — Save/More button not found on this Short', getActiveShortUrl());
+      shortsSinceSave = 0;
+      nextSaveGap = rollGap(settings.saveMinGap, settings.saveMaxGap, 5, 12);
+    }
+    if (wantFollow && !canFollowHere) {
+      await sendLog('info', 'Subscribe skipped — already subscribed or button not visible', getActiveShortUrl());
+      shortsSinceFollow = 0;
+      nextFollowGap = rollGap(settings.followMinGap, settings.followMaxGap, 8, 25);
+    }
+    if (wantComment && !canCommentHere) {
+      await sendLog('info', 'Comment skipped — Comment button not found on this Short', getActiveShortUrl());
+      shortsSinceComment = 0;
+      nextCommentGap = rollGap(settings.commentMinGap, settings.commentMaxGap, 10, 30);
+    }
+
+    const eligibleLike = wantLike && canLikeHere;
+    const eligibleSave = wantSave && canSaveHere;
+    const eligibleComment = wantComment && canCommentHere;
+    const eligibleFollow = wantFollow && canFollowHere;
+
+    let willLike = false;
+    let willSave = false;
+    let willComment = false;
+    let willFollow = false;
+
+    if (settings.separateActions) {
+      const candidates = [];
+      if (eligibleComment) candidates.push({ type: 'comment', overdue: shortsSinceComment >= settings.commentMaxGap, priority: 3 });
+      if (eligibleSave) candidates.push({ type: 'save', overdue: shortsSinceSave >= settings.saveMaxGap, priority: 2 });
+      if (eligibleLike) candidates.push({ type: 'like', overdue: shortsSinceLike >= settings.likeMaxGap, priority: 1 });
+
+      if (candidates.length > 0) {
+        candidates.sort((a, b) => (Number(b.overdue) - Number(a.overdue)) || (b.priority - a.priority));
+        const chosen = candidates[0].type;
+        if (chosen === 'comment') willComment = true;
+        else if (chosen === 'save') willSave = true;
+        else if (chosen === 'like') willLike = true;
+      }
+      if (eligibleFollow && !willComment) {
+        willFollow = true;
+      }
+    } else {
+      willLike = eligibleLike;
+      willSave = eligibleSave;
+      willComment = eligibleComment;
+      willFollow = eligibleFollow;
+    }
+
+    // 4. Perform Like
+    if (willLike && isAlive(token)) {
+      const slot = await reserveSlot('like');
+      if (!slot.allowed) {
+        hudLog('warn', `Like hourly limit reached (${slot.used}/${slot.limit})`);
+        await sendLog('warn', `Like skipped — hourly limit reached (${slot.used}/${slot.limit})`, getActiveShortUrl());
+      } else {
+        await waitWithToken(randomDelay(300, 800), token);
+        const btn = findLikeButton(container);
+        if (btn && !isAlreadyLiked(btn) && isAlive(token)) {
+          syntheticClick(btn);
+          await waitWithToken(500, token);
+          const refreshed = findLikeButton(container) || btn;
+          if (isAlreadyLiked(refreshed)) {
+            await sendAction('like', 'Liked Short', getActiveShortUrl());
+            sessionCounts.liked++;
+            shortsSinceLike = 0;
+            nextLikeGap = rollGap(settings.likeMinGap, settings.likeMaxGap, 3, 8);
+            hudLog('like', `Liked Short! Next gap: ${nextLikeGap}`);
+          } else {
+            await releaseAct('like');
+            hudLog('warn', 'Short like did not register');
+            await sendLog('warn', 'Short like click did not toggle state', getActiveShortUrl());
+          }
+        } else {
+          await releaseAct('like');
+        }
+      }
+    }
+
+    // 5. Perform Save (Watch later / Playlist)
+    if (willSave && isAlive(token)) {
+      const slot = await reserveSlot('save');
+      if (!slot.allowed) {
+        hudLog('warn', `Save hourly limit reached (${slot.used}/${slot.limit})`);
+        await sendLog('warn', `Save skipped — hourly limit reached (${slot.used}/${slot.limit})`, getActiveShortUrl());
+      } else {
+        await waitWithToken(randomDelay(300, 800), token);
+        const res = await saveActiveShort(container, token);
+        if (res.ok) {
+          await sendAction('save', res.reason || 'Saved Short', getActiveShortUrl());
+          sessionCounts.saved++;
+          shortsSinceSave = 0;
+          nextSaveGap = rollGap(settings.saveMinGap, settings.saveMaxGap, 5, 12);
+          hudLog('save', `Saved Short! Next gap: ${nextSaveGap}`);
+        } else {
+          await releaseAct('save');
+          shortsSinceSave = 0;
+          nextSaveGap = rollGap(settings.saveMinGap, settings.saveMaxGap, 5, 12);
+          hudLog('warn', res.reason || 'Save Short failed');
+          await sendLog('warn', res.reason || 'Save Short did not complete', getActiveShortUrl());
+        }
+      }
+    }
+
+    // 6. Perform Subscribe (mapped to Follow stats/limits)
+    if (willFollow && isAlive(token)) {
+      const slot = await reserveSlot('follow');
+      if (!slot.allowed) {
+        hudLog('warn', `Subscribe hourly limit reached (${slot.used}/${slot.limit})`);
+        await sendLog('warn', `Subscribe skipped — hourly limit reached (${slot.used}/${slot.limit})`, getActiveShortUrl());
+      } else {
+        await waitWithToken(randomDelay(300, 800), token);
+        const btn = findSubscribeButton(container);
+        if (btn && isAlive(token)) {
+          const prevText = (btn.innerText || btn.textContent || '').trim().toLowerCase();
+          const prevLabel = (btn.getAttribute('aria-label') || '').trim().toLowerCase();
+          syntheticClick(btn);
+          await waitWithToken(600, token);
+          const nowText = (btn.innerText || btn.textContent || '').trim().toLowerCase();
+          const nowLabel = (btn.getAttribute('aria-label') || '').trim().toLowerCase();
+          if (!btn.isConnected || nowText !== prevText || nowLabel !== prevLabel) {
+            await sendAction('follow', 'Subscribed to channel', getActiveShortUrl());
+            sessionCounts.followed++;
+            shortsSinceFollow = 0;
+            nextFollowGap = rollGap(settings.followMinGap, settings.followMaxGap, 8, 25);
+            hudLog('follow', `Subscribed! Next gap: ${nextFollowGap}`);
+          } else {
+            await releaseAct('follow');
+            hudLog('warn', 'Subscribe click did not register');
+            await sendLog('warn', 'Subscribe button state did not change', getActiveShortUrl());
+          }
+        } else {
+          await releaseAct('follow');
+        }
+      }
+    }
+
+    // 7. Perform Comment
+    if (willComment && isAlive(token)) {
+      const slot = await reserveSlot('comment');
+      if (!slot.allowed) {
+        hudLog('warn', `Comment hourly limit reached (${slot.used}/${slot.limit})`);
+        await sendLog('warn', `Comment skipped — hourly limit reached (${slot.used}/${slot.limit})`, getActiveShortUrl());
+      } else {
+        const text = settings.commentTexts[Math.floor(Math.random() * settings.commentTexts.length)];
+        hudLog('comment', `Typing: "${text}"`);
+        const posted = await postShortComment(container, text, token);
+        if (posted) {
+          await sendAction('comment', `Commented on Short: "${text}"`, getActiveShortUrl());
+          sessionCounts.commented++;
+          shortsSinceComment = 0;
+          nextCommentGap = rollGap(settings.commentMinGap, settings.commentMaxGap, 10, 30);
+          hudLog('comment', `Posted! Next gap: ${nextCommentGap}`);
+        } else {
+          await releaseAct('comment');
+          shortsSinceComment = 0;
+          nextCommentGap = rollGap(settings.commentMinGap, settings.commentMaxGap, 10, 30);
+        }
+      }
+    }
+
+    const postBlocked = detectActionBlocked();
+    if (postBlocked) {
+      hudLog('warn', postBlocked);
+      await requestStop(postBlocked, true);
+      return false;
+    }
+
+    // 8. Wait remaining target watch time
+    const elapsed = Date.now() - shortStartMs;
+    const remainingWatchMs = Math.max(400, targetDwellMs - elapsed);
+    await waitWithToken(remainingWatchMs, token);
+    if (!isAlive(token)) return false;
+
+    const watchedUrl = getActiveShortUrl() || initialShortUrl;
+
+    // 9. Advance to next Short
+    await advanceShort(token);
+    if (!isAlive(token)) return false;
+
+    shortCount++;
+    sessionCounts.reels++;
+    await sendAction('reel', `Watched Short #${shortCount} (${Math.round(targetPct)}%)`, watchedUrl);
+    hudLog('reel', `Watched Short #${shortCount}`);
+
+    if (isAlive(token)) {
+      loopTimeout = setTimeout(() => processShort(token), 400);
+    }
+    return true;
+  }
+
+  // --- PERSISTENT PAUSE LOCK ON STOP ---
+  function pauseAllVideos(muteDuringLock = false) {
+    try {
+      for (const media of document.querySelectorAll('video, audio')) {
+        try {
+          if (muteDuringLock && !media.muted) {
+            mutedByLock.add(media);
+            media.muted = true;
+          }
+          if (!media.paused) media.pause();
+        } catch (e) {}
+      }
+    } catch (e) {}
+  }
+
+  function onLockedMediaPlay(e) {
+    if (!pauseLockActive || isRunning) return;
+    const target = e.target;
+    if (!target || (target.tagName !== 'VIDEO' && target.tagName !== 'AUDIO')) return;
+    try {
+      if (!target.muted) {
+        mutedByLock.add(target);
+        target.muted = true;
+      }
+      target.pause();
+    } catch (err) {}
+  }
+
+  function onUserUnlockInteraction(e) {
+    if (!pauseLockActive) return;
+    if (e && e.isTrusted) {
+      releasePauseLock();
+    }
+  }
+
+  function activatePauseLock() {
+    if (pauseLockActive) {
+      pauseAllVideos(true);
+      return;
+    }
+    pauseLockActive = true;
+    pauseAllVideos(true);
+    document.addEventListener('play', onLockedMediaPlay, true);
+    document.addEventListener('playing', onLockedMediaPlay, true);
+    document.addEventListener('pointerdown', onUserUnlockInteraction, true);
+    document.addEventListener('keydown', onUserUnlockInteraction, true);
+    if (pauseLockInterval) clearInterval(pauseLockInterval);
+    pauseLockInterval = setInterval(() => {
+      if (!pauseLockActive || isRunning) {
+        releasePauseLock();
+        return;
+      }
+      pauseAllVideos(true);
+    }, 400);
+  }
+
+  function releasePauseLock() {
+    pauseLockActive = false;
+    if (pauseLockInterval) {
+      clearInterval(pauseLockInterval);
+      pauseLockInterval = null;
+    }
+    document.removeEventListener('play', onLockedMediaPlay, true);
+    document.removeEventListener('playing', onLockedMediaPlay, true);
+    document.removeEventListener('pointerdown', onUserUnlockInteraction, true);
+    document.removeEventListener('keydown', onUserUnlockInteraction, true);
+    try {
+      for (const media of document.querySelectorAll('video, audio')) {
+        if (mutedByLock.has(media)) {
+          mutedByLock.delete(media);
+          media.muted = false;
+        }
+      }
+    } catch (e) {}
+  }
+
+  // --- START & STOP HANDLERS ---
+  async function start(payload) {
+    if (isRunning) return;
+    releasePauseLock();
+    isRunning = true;
+    isPaused = false;
+    runToken++;
+    const myToken = runToken;
+    shortCount = 0;
+
+    const settings = payload && payload.settings ? normalizeSettings(payload.settings) : await getSettings();
+    const st = await getState();
+    const durationMins = settings.sessionDuration;
+
+    const storedEnd = (payload && payload.sessionEndAt) || st.sessionEndAt;
+    const storedStart = (payload && payload.startedAt) || st.startedAt;
+    if (storedEnd && storedEnd > Date.now()) {
+      sessionStartedAt = storedStart || Date.now();
+      sessionEndAt = storedEnd;
+    } else if (storedEnd && storedEnd <= Date.now()) {
+      await requestStop(`Session timer finished (${durationMins}m complete)`);
+      return;
+    } else {
+      sessionStartedAt = Date.now();
+      sessionEndAt = sessionStartedAt + durationMins * 60 * 1000;
+    }
+
+    shortsSinceLike = 0;
+    nextLikeGap = rollGap(settings.likeMinGap, settings.likeMaxGap, 3, 8);
+    shortsSinceSave = 0;
+    nextSaveGap = rollGap(settings.saveMinGap, settings.saveMaxGap, 5, 12);
+    shortsSinceFollow = 0;
+    nextFollowGap = rollGap(settings.followMinGap, settings.followMaxGap, 8, 25);
+    shortsSinceComment = 0;
+    nextCommentGap = rollGap(settings.commentMinGap, settings.commentMaxGap, 10, 30);
+
+    ensureHud();
+    updateHudTimer();
+    if (isOnShortsPage()) {
+      hudSetStatus(`Running (${durationMins}m session)`, 'running');
+      hudLog('info', `YT Shorts active (${durationMins}m)`);
+      sendLog(
+        'info',
+        `YT Shorts active: Like ${Math.round(settings.likeProbability * 100)}%(${settings.likeMinGap}-${settings.likeMaxGap}), Save ${Math.round(settings.saveProbability * 100)}%(${settings.saveMinGap}-${settings.saveMaxGap}), Sub ${Math.round(settings.followProbability * 100)}%(${settings.followMinGap}-${settings.followMaxGap}), Comment ${Math.round(settings.commentProbability * 100)}%(${settings.commentMinGap}-${settings.commentMaxGap})`,
+        getActiveShortUrl()
+      );
+    }
+
+    if (loopTimeout) clearTimeout(loopTimeout);
+    loopTimeout = setTimeout(() => processShort(myToken), 700);
+  }
+
+  function stop() {
+    isRunning = false;
+    isPaused = false;
+    runToken++;
+    if (loopTimeout) {
+      clearTimeout(loopTimeout);
+      loopTimeout = null;
+    }
+    if (activeSleepResolve) {
+      const fn = activeSleepResolve;
+      activeSleepResolve = null;
+      fn();
+    }
+    if (isOnShortsPage()) {
+      activatePauseLock();
+      hudSetStatus('Stopped — Player off', 'stopped');
+      hudLog('info', 'Stopped & Shorts player paused');
+    }
+    updateHudTimer();
+  }
+
+  function applyLiveSettingsUpdate(newRawSettings) {
+    const s = normalizeSettings(newRawSettings);
+    cachedSettings = s;
+    const clampGap = (currentNext, minG, maxG) => {
+      if (currentNext < minG || currentNext > maxG) {
+        return randomDelay(minG, maxG);
+      }
+      return currentNext;
+    };
+    nextLikeGap = clampGap(nextLikeGap, s.likeMinGap, s.likeMaxGap);
+    nextSaveGap = clampGap(nextSaveGap, s.saveMinGap, s.saveMaxGap);
+    nextFollowGap = clampGap(nextFollowGap, s.followMinGap, s.followMaxGap);
+    nextCommentGap = clampGap(nextCommentGap, s.commentMinGap, s.commentMaxGap);
+  }
+
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (message.type === 'START') {
+      start(message);
+      sendResponse({ success: true, running: true });
+    } else if (message.type === 'STOP') {
+      stop();
+      sendResponse({ success: true, running: false });
+    } else if (message.type === 'SETTINGS_UPDATED') {
+      applyLiveSettingsUpdate(message.settings);
+      sendResponse({ success: true });
+    }
+    return true;
+  });
+
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== 'local') return;
+    if (changes.ig_auto_settings && changes.ig_auto_settings.newValue) {
+      applyLiveSettingsUpdate(changes.ig_auto_settings.newValue);
+    }
+    if (changes.ig_auto_state && changes.ig_auto_state.newValue) {
+      const st = changes.ig_auto_state.newValue;
+      if (!st.isRunning && isRunning) {
+        stop();
+      } else if (st.isRunning && !isRunning) {
+        start(st);
+      }
+    }
+  });
+
+  window.addEventListener('yt-navigate-finish', () => {
+    ensureHud();
+  });
+
+  (async () => {
+    const st = await getState();
+    if (st.isRunning) {
+      start(st);
+    } else {
+      ensureHud();
+    }
+  })();
+})();

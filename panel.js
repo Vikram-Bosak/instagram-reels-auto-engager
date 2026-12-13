@@ -481,11 +481,18 @@ document.addEventListener('DOMContentLoaded', () => {
       // Flush any unsaved settings from the UI before starting/stopping
       await flushSaveSettings();
 
-      // Find all Instagram tabs
-      const tabs = await chrome.tabs.query({ url: ['https://*.instagram.com/*', 'https://instagram.com/*'] });
+      // Find all Instagram and YouTube tabs
+      const tabs = await chrome.tabs.query({
+        url: [
+          'https://*.instagram.com/*',
+          'https://instagram.com/*',
+          'https://*.youtube.com/*',
+          'https://youtube.com/*'
+        ]
+      });
 
       if (starting && tabs.length === 0) {
-        showHint('⚠️ Instagram खुला नहीं है। कृपया instagram.com/reels खोलें और फिर Start दबाएँ।');
+        showHint('⚠️ Instagram या YouTube खुला नहीं है। कृपया instagram.com/reels या youtube.com/shorts खोलें और फिर Start दबाएँ।');
         return;
       }
 
@@ -525,12 +532,17 @@ document.addEventListener('DOMContentLoaded', () => {
   let lastLogsSignature = '';
 
   function formatShortReelLabel(url) {
-    const m = url.match(/\/(?:reel|reels|p)\/([A-Za-z0-9_-]+)/i);
-    if (m && m[1]) {
-      const code = m[1].length > 10 ? m[1].slice(0, 10) + '…' : m[1];
-      return `🔗 ${code}`;
+    const igMatch = url.match(/instagram\.com\/(?:reel|reels|p)\/([A-Za-z0-9_-]+)/i);
+    if (igMatch && igMatch[1]) {
+      const code = igMatch[1].length > 10 ? igMatch[1].slice(0, 10) + '…' : igMatch[1];
+      return `🔗 IG:${code}`;
     }
-    return '🔗 Open Reel';
+    const ytMatch = url.match(/youtube\.com\/shorts\/([A-Za-z0-9_-]+)/i);
+    if (ytMatch && ytMatch[1]) {
+      const code = ytMatch[1].length > 10 ? ytMatch[1].slice(0, 10) + '…' : ytMatch[1];
+      return `🔗 YT:${code}`;
+    }
+    return '🔗 Open Video';
   }
 
   function renderLog(force = false) {
@@ -560,7 +572,7 @@ document.addEventListener('DOMContentLoaded', () => {
         row.appendChild(detail);
       }
 
-      if (entry.url && /^https:\/\/(www\.)?instagram\.com\//i.test(entry.url)) {
+      if (entry.url && /^https:\/\/((www|m)\.)?(instagram\.com|youtube\.com)\//i.test(entry.url)) {
         const link = document.createElement('a');
         link.className = 'log-link';
         link.href = entry.url;

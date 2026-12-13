@@ -197,7 +197,7 @@ async function readLogs() {
 
 async function appendLog(action, detail, url) {
   const logs = await readLogs();
-  const safeUrl = (typeof url === 'string' && /^https:\/\/(www\.)?instagram\.com\//i.test(url)) ? url : '';
+  const safeUrl = (typeof url === 'string' && /^https:\/\/((www|m)\.)?(instagram\.com|youtube\.com)\//i.test(url)) ? url : '';
   logs.unshift({
     id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     ts: Date.now(),
@@ -349,13 +349,17 @@ async function updateStats(actionType) {
   return stats;
 }
 
+const IG_TAB_URLS = ['https://*.instagram.com/*', 'https://instagram.com/*'];
+const YT_TAB_URLS = ['https://*.youtube.com/*', 'https://youtube.com/*'];
+const ALL_TARGET_URLS = [...IG_TAB_URLS, ...YT_TAB_URLS];
+
 async function broadcastState() {
   const stored = await chrome.storage.local.get([STORAGE_KEYS.STATE, STORAGE_KEYS.SETTINGS]);
   const stateObj = stored[STORAGE_KEYS.STATE] || {};
   const isRunning = stateObj.isRunning || false;
   const settings = { ...DEFAULT_SETTINGS, ...(stored[STORAGE_KEYS.SETTINGS] || {}) };
 
-  const tabs = await chrome.tabs.query({ url: ['https://*.instagram.com/*', 'https://instagram.com/*'] });
+  const tabs = await chrome.tabs.query({ url: ALL_TARGET_URLS });
   for (const tab of tabs) {
     chrome.tabs.sendMessage(tab.id, {
       type: isRunning ? 'START' : 'STOP',
@@ -368,7 +372,7 @@ async function broadcastState() {
 }
 
 async function broadcastSettings(settings) {
-  const tabs = await chrome.tabs.query({ url: ['https://*.instagram.com/*', 'https://instagram.com/*'] });
+  const tabs = await chrome.tabs.query({ url: ALL_TARGET_URLS });
   for (const tab of tabs) {
     chrome.tabs.sendMessage(tab.id, {
       type: 'SETTINGS_UPDATED',
@@ -577,15 +581,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return true;
 });
 
-// Inject content script into any Instagram tabs that are already open
+// Inject content script into any Instagram or YouTube tabs that are already open
 async function injectIntoOpenTabs() {
   try {
-    const tabs = await chrome.tabs.query({ url: ['https://*.instagram.com/*', 'https://instagram.com/*'] });
+    const tabs = await chrome.tabs.query({ url: ALL_TARGET_URLS });
     await Promise.all(tabs.map(tab => {
-      if (!tab.id) return Promise.resolve();
+      if (!tab.id || !tab.url) return Promise.resolve();
+      const isYoutube = /:\/\/([^/]+\.)?youtube\.com\//i.test(tab.url);
+      const file = isYoutube ? 'youtube_content.js' : 'content.js';
       return chrome.scripting.executeScript({
         target: { tabId: tab.id },
-        files: ['content.js']
+        files: [file]
       }).catch(() => {});
     }));
   } catch (e) {

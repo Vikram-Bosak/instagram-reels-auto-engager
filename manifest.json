@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Instagram Reels Auto-Engager",
-  "version": "1.0.0",
-  "description": "Automates scrolling, liking, following and commenting on Instagram Reels, with rate limits and human-like pacing.",
+  "name": "Instagram Reels & YouTube Shorts Auto-Engager",
+  "version": "1.1.0",
+  "description": "Automates scrolling, liking, saving, following/subscribing, and commenting on Instagram Reels and YouTube Shorts with rate limits and human-like pacing.",
   "permissions": [
     "storage",
     "scripting",
@@ -12,7 +12,9 @@
   ],
   "host_permissions": [
     "https://*.instagram.com/*",
-    "https://instagram.com/*"
+    "https://instagram.com/*",
+    "https://*.youtube.com/*",
+    "https://youtube.com/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -22,7 +24,7 @@
     "128": "icons/icon128.png"
   },
   "action": {
-    "default_title": "Instagram Reels Auto-Engager",
+    "default_title": "Reels & Shorts Auto-Engager",
     "default_icon": {
       "48": "icons/icon48.png",
       "128": "icons/icon128.png"
@@ -35,6 +37,14 @@
         "https://instagram.com/*"
       ],
       "js": ["content.js"],
+      "run_at": "document_end"
+    },
+    {
+      "matches": [
+        "https://*.youtube.com/*",
+        "https://youtube.com/*"
+      ],
+      "js": ["youtube_content.js"],
       "run_at": "document_end"
     }
   ],
