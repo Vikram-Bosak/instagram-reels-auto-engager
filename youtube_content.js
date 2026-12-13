@@ -517,8 +517,27 @@
 
   function findDirectSaveButton(container) {
     const root = container || getActiveShortContainer();
-    for (const btn of root.querySelectorAll('button[aria-label*="Save" i], button[aria-label*="Playlist" i]')) {
-      if (isElementVisible(btn)) return btn;
+    const selectors = [
+      '#save-button button',
+      'ytd-button-renderer#save-button button',
+      'ytd-toggle-button-renderer#save-button button',
+      'button[aria-label*="Save" i]',
+      'button[aria-label*="Bookmark" i]',
+      'button[aria-label*="Playlist" i]'
+    ];
+    for (const sel of selectors) {
+      for (const btn of root.querySelectorAll(sel)) {
+        if (isElementVisible(btn)) return btn;
+      }
+    }
+    // Check YouTube 2026 label-under-icon view-models (e.g. "Save" text below bookmark icon)
+    for (const wrapper of root.querySelectorAll('yt-button-view-model, button-view-model, ytd-button-renderer, label')) {
+      if (!isElementVisible(wrapper)) continue;
+      const txt = (wrapper.innerText || wrapper.textContent || '').trim().toLowerCase();
+      if (txt === 'save' || txt === 'saved' || txt === 'सेव' || txt === 'सहेजें') {
+        const innerBtn = wrapper.querySelector('button, [role="button"]');
+        if (innerBtn && isElementVisible(innerBtn)) return innerBtn;
+      }
     }
     return null;
   }
@@ -660,63 +679,161 @@
     return null;
   }
 
+  function querySelectorAllDeep(root, selector, maxNodes = 800) {
+    const results = [];
+    const seen = new Set();
+    const visitedRoots = new Set();
+    const visit = (node) => {
+      if (!node || visitedRoots.has(node) || results.length > maxNodes) return;
+      visitedRoots.add(node);
+      if (node.querySelectorAll) {
+        try {
+          for (const match of node.querySelectorAll(selector)) {
+            if (!seen.has(match)) {
+              seen.add(match);
+              results.push(match);
+            }
+          }
+          for (const el of node.querySelectorAll('*')) {
+            if (el.shadowRoot) visit(el.shadowRoot);
+          }
+        } catch (e) {}
+      }
+    };
+    visit(root || document);
+    return results;
+  }
+
   function getExpandedCommentsPanel() {
-    const panels = document.querySelectorAll(
-      'ytd-engagement-panel-section-list-renderer[visibility="ENGAGEMENT_PANEL_VISIBILITY_EXPANDED"]'
-    );
-    for (const p of panels) {
-      if (isElementVisible(p)) return p;
+    const selectors = [
+      'ytd-engagement-panel-section-list-renderer[target-id*="comments" i][visibility="ENGAGEMENT_PANEL_VISIBILITY_EXPANDED"]',
+      'ytd-engagement-panel-section-list-renderer[visibility="ENGAGEMENT_PANEL_VISIBILITY_EXPANDED"]',
+      'ytd-engagement-panel-section-list-renderer[target-id*="comments" i]',
+      'ytd-shorts #anchored-panel',
+      '#anchored-panel ytd-engagement-panel-section-list-renderer',
+      'ytd-anchored-panel-renderer'
+    ];
+    for (const sel of selectors) {
+      for (const p of document.querySelectorAll(sel)) {
+        if (isElementVisible(p)) return p;
+      }
     }
     return null;
   }
 
+  function isNotSearchInput(el) {
+    if (!el) return false;
+    if (el.id === 'search' || el.closest('#search-form, ytd-searchbox, #masthead, yt-searchbox')) return false;
+    return true;
+  }
+
   function findYtCommentInput(panel) {
-    const scope = panel || getExpandedCommentsPanel() || document;
+    const scopes = [];
+    if (panel) scopes.push(panel);
+    const anchored = document.querySelector('#anchored-panel, ytd-shorts');
+    if (anchored && anchored !== panel) scopes.push(anchored);
+    scopes.push(document);
+
     const selectors = [
       '#contenteditable-root[contenteditable="true"]',
-      'div[contenteditable="true"][aria-label*="comment" i]',
-      'div[contenteditable="true"]'
+      'ytd-commentbox #contenteditable-root',
+      'ytd-comment-simplebox-renderer #contenteditable-root',
+      '[contenteditable="true"][aria-label*="comment" i]',
+      '[contenteditable="true"][aria-placeholder*="comment" i]',
+      'textarea[placeholder*="comment" i]',
+      'textarea[aria-label*="comment" i]',
+      'input[placeholder*="Add a comment" i]',
+      'input[aria-label*="Add a comment" i]',
+      'div[contenteditable="true"]',
+      'textarea'
     ];
-    for (const sel of selectors) {
-      for (const el of scope.querySelectorAll(sel)) {
-        if (isElementVisible(el)) return el;
+    for (const scope of scopes) {
+      for (const sel of selectors) {
+        const matches = scope === document ? scope.querySelectorAll(sel) : querySelectorAllDeep(scope, sel);
+        for (const el of matches) {
+          if (!isNotSearchInput(el)) continue;
+          if (isElementVisible(el)) return el;
+        }
       }
     }
     return null;
   }
 
   function clickYtCommentPlaceholder(panel) {
-    const scope = panel || getExpandedCommentsPanel() || document;
+    const scopes = [];
+    if (panel) scopes.push(panel);
+    const anchored = document.querySelector('#anchored-panel, ytd-shorts');
+    if (anchored && anchored !== panel) scopes.push(anchored);
+    scopes.push(document);
+
     const selectors = [
       '#placeholder-area',
       '#simplebox-placeholder',
       'ytd-comment-simplebox-renderer #placeholder-area',
-      'div[aria-label*="Add a comment" i]'
+      'ytd-comment-simplebox-renderer',
+      '[aria-label*="Add a comment" i]',
+      '[placeholder*="Add a comment" i]',
+      '[aria-placeholder*="Add a comment" i]'
     ];
-    for (const sel of selectors) {
-      for (const el of scope.querySelectorAll(sel)) {
-        if (isElementVisible(el)) {
-          syntheticClick(el);
-          return true;
+    for (const scope of scopes) {
+      for (const sel of selectors) {
+        const matches = scope === document ? scope.querySelectorAll(sel) : querySelectorAllDeep(scope, sel);
+        for (const el of matches) {
+          if (!isNotSearchInput(el)) continue;
+          if (isElementVisible(el)) {
+            try { el.scrollIntoView({ block: 'nearest' }); } catch (e) {}
+            syntheticClick(el);
+            return true;
+          }
         }
+      }
+    }
+
+    // Text-based fallback matching visible "Add a comment..." footer bar (YouTube 2026 Shorts UI)
+    const searchScope = panel || anchored || document;
+    for (const el of querySelectorAllDeep(searchScope, 'yt-formatted-string, span, div, p, button, [role="button"], [role="textbox"]')) {
+      if (!isNotSearchInput(el) || !isElementVisible(el)) continue;
+      if (el.children.length > 2) continue;
+      const txt = (el.innerText || el.textContent || '').trim().toLowerCase();
+      if (txt === 'add a comment...' || txt === 'add a comment' || txt.startsWith('add a comment') || txt.startsWith('टिप्पणी जोड़ें') || txt.startsWith('कमेंट जोड़ें')) {
+        try { el.scrollIntoView({ block: 'nearest' }); } catch (e) {}
+        const clickable = el.closest('ytd-comment-simplebox-renderer, #placeholder-area, [role="button"], button') || el;
+        syntheticClick(clickable);
+        if (clickable !== el) syntheticClick(el);
+        return true;
       }
     }
     return false;
   }
 
-  function findYtPostButton(panel) {
-    const scope = panel || getExpandedCommentsPanel() || document;
+  function findYtPostButton(panel, field) {
+    const POST_TEXTS = new Set(['comment', 'post', 'reply', 'टिप्पणी', 'टिप्पणी करें', 'पोस्ट', 'comentar', 'publier']);
+    const scopes = [];
+    if (field) {
+      const box = field.closest('ytd-commentbox, ytd-comment-simplebox-renderer, #footer, ytd-engagement-panel-section-list-renderer, #anchored-panel');
+      if (box) scopes.push(box);
+    }
+    if (panel && !scopes.includes(panel)) scopes.push(panel);
+    const anchored = document.querySelector('#anchored-panel, ytd-shorts');
+    if (anchored && !scopes.includes(anchored)) scopes.push(anchored);
+
     const selectors = [
       '#submit-button button',
       'ytd-button-renderer#submit-button button',
       'button[aria-label="Comment" i]',
-      'button[aria-label*="टिप्पणी" i]'
+      'button[aria-label*="टिप्पणी" i]',
+      'button, [role="button"]'
     ];
-    for (const sel of selectors) {
-      for (const btn of scope.querySelectorAll(sel)) {
-        if (!isElementVisible(btn)) continue;
-        if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
-        return btn;
+    for (const scope of scopes) {
+      for (const sel of selectors) {
+        for (const btn of querySelectorAllDeep(scope, sel)) {
+          if (!isElementVisible(btn)) continue;
+          if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
+          if (sel !== 'button, [role="button"]') return btn;
+          const t = (btn.innerText || btn.textContent || '').trim().toLowerCase();
+          const label = (btn.getAttribute('aria-label') || '').trim().toLowerCase();
+          if (POST_TEXTS.has(t) || POST_TEXTS.has(label)) return btn;
+        }
       }
     }
     return null;
@@ -729,11 +846,36 @@
     await waitWithToken(250, token);
     if (!isAlive(token)) return false;
 
+    if (field.tagName === 'TEXTAREA' || field.tagName === 'INPUT') {
+      const proto = field.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const nativeSetter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+      let current = '';
+      for (const ch of text) {
+        if (!isAlive(token)) return false;
+        current += ch;
+        if (nativeSetter) {
+          nativeSetter.call(field, current);
+        } else {
+          field.value = current;
+        }
+        field.dispatchEvent(new InputEvent('input', {
+          bubbles: true,
+          cancelable: true,
+          inputType: 'insertText',
+          data: ch
+        }));
+        await waitWithToken(randomDelay(30, 80), token);
+      }
+      field.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    }
+
     try {
       const sel = window.getSelection();
       if (sel) {
         const range = document.createRange();
-        range.selectNodeContents(field);
+        const targetNode = field.querySelector('p') || field;
+        range.selectNodeContents(targetNode);
         range.collapse(false);
         sel.removeAllRanges();
         sel.addRange(range);
@@ -801,25 +943,31 @@
       }
 
       if (!panel) {
-        hudLog('warn', 'Comments panel did not open');
-        await sendLog('warn', 'Comments panel did not open on this Short', getActiveShortUrl());
-        return false;
+        // Fallback: even if panel selector didn't match, check if Add a comment placeholder appeared
+        const placeholderAppeared = clickYtCommentPlaceholder(null);
+        if (!placeholderAppeared) {
+          hudLog('warn', 'Comments panel did not open');
+          await sendLog('warn', 'Comments panel did not open on this Short', getActiveShortUrl());
+          return false;
+        }
       }
 
       let field = findYtCommentInput(panel);
       if (!field) {
-        clickYtCommentPlaceholder(panel);
-        for (let i = 0; i < 10; i++) {
-          await waitWithToken(200, token);
-          if (!isAlive(token)) return false;
-          field = findYtCommentInput(panel);
-          if (field) break;
+        for (let attempt = 0; attempt < 3 && !field; attempt++) {
+          clickYtCommentPlaceholder(panel);
+          for (let i = 0; i < 6; i++) {
+            await waitWithToken(200, token);
+            if (!isAlive(token)) return false;
+            field = findYtCommentInput(panel);
+            if (field) break;
+          }
         }
       }
 
       if (!field) {
-        hudLog('warn', 'Comment box disabled or sign-in required');
-        await sendLog('warn', 'Comment box not available on this Short', getActiveShortUrl());
+        hudLog('warn', 'Comment box not found');
+        await sendLog('warn', 'Comment box not found after clicking Add a comment', getActiveShortUrl());
         await closeYtCommentsPanel(token);
         return false;
       }
@@ -834,7 +982,7 @@
 
       let submitBtn = null;
       for (let i = 0; i < 10; i++) {
-        submitBtn = findYtPostButton(panel);
+        submitBtn = findYtPostButton(panel, field);
         if (submitBtn) break;
         await waitWithToken(150, token);
       }
@@ -849,7 +997,8 @@
       syntheticClick(submitBtn);
       for (let i = 0; i < 12; i++) {
         await waitWithToken(200, token);
-        if (!field.isConnected || (field.textContent || '').trim() === '') break;
+        const curVal = field.value !== undefined ? field.value : (field.textContent || '');
+        if (!field.isConnected || curVal.trim() === '') break;
       }
 
       await closeYtCommentsPanel(token);
