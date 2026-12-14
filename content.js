@@ -3,12 +3,20 @@
 (function() {
   'use strict';
 
-  if (window.__igAutoEngagerLoaded) {
-    console.log('[Instagram Reels Auto-Engager] Already loaded in this tab.');
+  const CURRENT_RUNTIME_ID = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id) ? chrome.runtime.id : 'ig-local';
+  const EXT_VERSION = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.2';
+  const prevInst = window.__igAutoEngagerInstance;
+  if (prevInst && prevInst.runtimeId === CURRENT_RUNTIME_ID && prevInst.active) {
+    console.log('[Instagram Reels Auto-Engager] Already active in this tab.');
     return;
   }
-  window.__igAutoEngagerLoaded = true;
-  console.log('[Instagram Reels Auto-Engager] Content script initialized.');
+  if (prevInst && typeof prevInst.destroy === 'function') {
+    try { prevInst.destroy(); } catch (e) {}
+  }
+
+  let instanceDestroyed = false;
+  let hudTimerInterval = null;
+  console.log(`[Instagram Reels Auto-Engager ${EXT_VERSION}] Content script initialized.`);
 
   let isRunning = false;
   let isPaused = false;
@@ -207,7 +215,7 @@
 
       hudContainer.innerHTML = `
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; border-bottom:1px solid #333; padding-bottom:6px;">
-          <strong style="background: linear-gradient(45deg, #f09433, #dc2743); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">📱 Reels Engager</strong>
+          <strong style="background: linear-gradient(45deg, #f09433, #dc2743); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">📱 Reels Engager ${EXT_VERSION}</strong>
           <span id="hudTimer" style="font-size:11px; color:#10b981; font-weight:700;">--:--</span>
         </div>
         <div style="font-size:11px; margin-bottom:6px; color:#bbb;" id="hudStatus">Status: Idle</div>
@@ -254,6 +262,10 @@
   }
 
   function updateHudTimer() {
+    if (instanceDestroyed || !chrome.runtime || !chrome.runtime.id) {
+      if (typeof destroyInstance === 'function') destroyInstance();
+      return;
+    }
     if (!isRunning || !sessionEndAt) {
       if (hudEls.timer) hudEls.timer.textContent = '--:--';
       return;
@@ -269,7 +281,7 @@
       requestStop(`Session timer finished (${minsDone}m complete)`);
     }
   }
-  setInterval(updateHudTimer, 1000);
+  hudTimerInterval = setInterval(updateHudTimer, 1000);
 
   function isOnReelsPage() {
     const path = window.location.pathname;
@@ -608,12 +620,15 @@
   function findLikeButton(container, video) {
     return searchButtonWithFallback(container, video, (root, vid) => {
       const matches = [];
-      for (const el of root.querySelectorAll('button, [role="button"]')) {
-        if (!isElementVisible(el) || !isLargeIcon(el)) continue;
+      const seen = new Set();
+      const checkCandidate = (el) => {
+        if (!el || seen.has(el)) return;
+        seen.add(el);
+        if (!isElementVisible(el) || !isLargeIcon(el)) return;
         const labels = getSvgLabels(el);
         if (labels.some(l => LIKE_EXACT_OR_WORDS.includes(l))) {
           matches.push(el);
-          continue;
+          return;
         }
         // SVG Heart path fallback
         for (const path of el.querySelectorAll('svg path')) {
@@ -623,6 +638,13 @@
             break;
           }
         }
+      };
+      for (const el of root.querySelectorAll('button, [role="button"], [tabindex="0"]')) {
+        checkCandidate(el);
+      }
+      for (const svg of root.querySelectorAll('svg[aria-label]')) {
+        const clickable = svg.closest('button, [role="button"], [tabindex="0"]') || svg.parentElement;
+        checkCandidate(clickable);
       }
       return pickClosestVisibleButton(matches, vid);
     });
@@ -1354,18 +1376,24 @@
     const canFollowHere = !!followBtnCandidate;
     const canCommentHere = !!commentBtnCandidate;
 
+    if (wantLike && !canLikeHere) {
+      const reason = !likeBtnCandidate ? 'Like button not found on this reel' : 'reel already liked';
+      await sendLog('info', `Like skipped — ${reason}`, initialReelUrl);
+      reelsSinceLike = 0;
+      nextLikeGap = rollGap(settings.likeMinGap, settings.likeMaxGap, 3, 8);
+    }
     if (wantSave && !canSaveHere) {
-      await sendLog('info', 'Save skipped — Save/More button not found on this reel');
+      await sendLog('info', 'Save skipped — Save/More button not found on this reel', initialReelUrl);
       reelsSinceSave = 0;
       nextSaveGap = rollGap(settings.saveMinGap, settings.saveMaxGap, 5, 12);
     }
     if (wantFollow && !canFollowHere) {
-      await sendLog('info', 'Follow skipped — already following or Follow button not visible');
+      await sendLog('info', 'Follow skipped — already following or Follow button not visible', initialReelUrl);
       reelsSinceFollow = 0;
       nextFollowGap = rollGap(settings.followMinGap, settings.followMaxGap, 8, 25);
     }
     if (wantComment && !canCommentHere) {
-      await sendLog('info', 'Comment skipped — Comment button not found on this reel');
+      await sendLog('info', 'Comment skipped — Comment button not found on this reel', initialReelUrl);
       reelsSinceComment = 0;
       nextCommentGap = rollGap(settings.commentMinGap, settings.commentMaxGap, 10, 30);
     }
@@ -1619,7 +1647,7 @@
     hudLog('info', `Started (${durationMins}m) — L:${Math.round(settings.likeProbability * 100)}% S:${Math.round(settings.saveProbability * 100)}% F:${Math.round(settings.followProbability * 100)}% C:${Math.round(settings.commentProbability * 100)}%`);
     sendLog(
       'info',
-      `Active rules: Like ${Math.round(settings.likeProbability * 100)}%(${settings.likeMinGap}-${settings.likeMaxGap}), Save ${Math.round(settings.saveProbability * 100)}%(${settings.saveMinGap}-${settings.saveMaxGap}), Follow ${Math.round(settings.followProbability * 100)}%(${settings.followMinGap}-${settings.followMaxGap}), Comment ${Math.round(settings.commentProbability * 100)}%(${settings.commentMinGap}-${settings.commentMaxGap}), Comments:${settings.commentTexts.length}`
+      `Active rules (${EXT_VERSION}): Like ${Math.round(settings.likeProbability * 100)}%(${settings.likeMinGap}-${settings.likeMaxGap}), Save ${Math.round(settings.saveProbability * 100)}%(${settings.saveMinGap}-${settings.saveMaxGap}), Follow ${Math.round(settings.followProbability * 100)}%(${settings.followMinGap}-${settings.followMaxGap}), Comment ${Math.round(settings.commentProbability * 100)}%(${settings.commentMinGap}-${settings.commentMaxGap}), Comments:${settings.commentTexts.length}`
     );
 
     if (loopTimeout) clearTimeout(loopTimeout);
@@ -1751,7 +1779,8 @@
   }
 
   // Listen for background / panel messages
-  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  const onMessageListener = (message, sender, sendResponse) => {
+    if (instanceDestroyed) return false;
     if (message.type === 'START') {
       start(message);
       sendResponse({ success: true, running: true });
@@ -1763,11 +1792,12 @@
       sendResponse({ success: true });
     }
     return true;
-  });
+  };
+  chrome.runtime.onMessage.addListener(onMessageListener);
 
   // React to storage changes as a backup sync channel
-  chrome.storage.onChanged.addListener((changes, areaName) => {
-    if (areaName !== 'local') return;
+  const onStorageChangeListener = (changes, areaName) => {
+    if (instanceDestroyed || areaName !== 'local') return;
     if (changes.ig_auto_settings && changes.ig_auto_settings.newValue) {
       applyLiveSettingsUpdate(changes.ig_auto_settings.newValue);
     }
@@ -1779,11 +1809,50 @@
         start(st);
       }
     }
-  });
+  };
+  chrome.storage.onChanged.addListener(onStorageChangeListener);
+
+  function destroyInstance() {
+    if (instanceDestroyed) return;
+    instanceDestroyed = true;
+    isRunning = false;
+    isPaused = false;
+    runToken++;
+    if (loopTimeout) {
+      clearTimeout(loopTimeout);
+      loopTimeout = null;
+    }
+    if (hudTimerInterval) {
+      clearInterval(hudTimerInterval);
+      hudTimerInterval = null;
+    }
+    if (activeSleepResolve) {
+      const fn = activeSleepResolve;
+      activeSleepResolve = null;
+      fn();
+    }
+    releasePauseLock();
+    try { chrome.runtime.onMessage.removeListener(onMessageListener); } catch (e) {}
+    try { chrome.storage.onChanged.removeListener(onStorageChangeListener); } catch (e) {}
+    try {
+      if (hudContainer && hudContainer.parentNode) hudContainer.parentNode.removeChild(hudContainer);
+    } catch (e) {}
+    if (window.__igAutoEngagerInstance === instanceObj) {
+      instanceObj.active = false;
+    }
+  }
+
+  const instanceObj = {
+    runtimeId: CURRENT_RUNTIME_ID,
+    active: true,
+    destroy: destroyInstance
+  };
+  window.__igAutoEngagerInstance = instanceObj;
 
   // Check state on page load
   (async () => {
     const st = await getState();
+    if (instanceDestroyed) return;
     if (st.isRunning) {
       start(st);
     } else {

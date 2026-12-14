@@ -3,12 +3,20 @@
 (function() {
   'use strict';
 
-  if (window.__ytShortsAutoEngagerLoaded) {
-    console.log('[YouTube Shorts Auto-Engager] Already loaded in this tab.');
+  const CURRENT_RUNTIME_ID = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id) ? chrome.runtime.id : 'yt-local';
+  const EXT_VERSION = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.2';
+  const prevInst = window.__ytShortsAutoEngagerInstance;
+  if (prevInst && prevInst.runtimeId === CURRENT_RUNTIME_ID && prevInst.active) {
+    console.log('[YouTube Shorts Auto-Engager] Already active in this tab.');
     return;
   }
-  window.__ytShortsAutoEngagerLoaded = true;
-  console.log('[YouTube Shorts Auto-Engager] Content script initialized.');
+  if (prevInst && typeof prevInst.destroy === 'function') {
+    try { prevInst.destroy(); } catch (e) {}
+  }
+
+  let instanceDestroyed = false;
+  let hudTimerInterval = null;
+  console.log(`[YouTube Shorts Auto-Engager ${EXT_VERSION}] Content script initialized.`);
 
   let isRunning = false;
   let isPaused = false;
@@ -218,7 +226,7 @@
 
       hudContainer.innerHTML = `
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; border-bottom:1px solid #333; padding-bottom:6px;">
-          <strong style="color:#ff4b4b;">▶️ Shorts Engager</strong>
+          <strong style="color:#ff4b4b;">▶️ Shorts Engager ${EXT_VERSION}</strong>
           <span id="ytHudTimer" style="font-size:11px; color:#10b981; font-weight:700;">--:--</span>
         </div>
         <div style="font-size:11px; margin-bottom:6px; color:#bbb;" id="ytHudStatus">Status: Idle</div>
@@ -265,6 +273,10 @@
   }
 
   function updateHudTimer() {
+    if (instanceDestroyed || !chrome.runtime || !chrome.runtime.id) {
+      if (typeof destroyInstance === 'function') destroyInstance();
+      return;
+    }
     if (!isRunning || !sessionEndAt) {
       if (hudEls.timer) hudEls.timer.textContent = '--:--';
       return;
@@ -279,7 +291,7 @@
       requestStop(`Session timer finished (${minsDone}m complete)`);
     }
   }
-  setInterval(updateHudTimer, 1000);
+  hudTimerInterval = setInterval(updateHudTimer, 1000);
 
   function randomDelay(min, max) {
     const lo = Math.min(min, max);
@@ -465,31 +477,47 @@
   }
 
   // --- YOUTUBE SHORTS ACTION FINDERS ---
+  function searchShortsButton(container, finderInRoot) {
+    const primary = container || getActiveShortContainer();
+    if (primary) {
+      const hit = finderInRoot(primary);
+      if (hit) return hit;
+    }
+    const shortsRoot = document.querySelector('ytd-shorts') || document;
+    if (shortsRoot && shortsRoot !== primary) {
+      return finderInRoot(shortsRoot);
+    }
+    return null;
+  }
+
   function findLikeButton(container) {
-    const root = container || getActiveShortContainer();
     const selectors = [
       '#like-button button',
       'like-button-view-model button',
+      'toggle-button-view-model button',
       'ytd-toggle-button-renderer#like-button button',
       'button[aria-label*="like this video" i]',
       'button[aria-label*="I like this" i]',
+      'button[aria-label*="पसंद" i]',
       'button[aria-label="Like" i]'
     ];
-    for (const sel of selectors) {
-      for (const btn of root.querySelectorAll(sel)) {
-        const label = (btn.getAttribute('aria-label') || '').toLowerCase();
-        if (label.includes('dislike')) continue;
-        if (isElementVisible(btn)) return btn;
+    return searchShortsButton(container, (root) => {
+      for (const sel of selectors) {
+        for (const btn of root.querySelectorAll(sel)) {
+          const label = (btn.getAttribute('aria-label') || '').toLowerCase();
+          if (label.includes('dislike') || label.includes('नापसंद')) continue;
+          if (isElementVisible(btn)) return btn;
+        }
       }
-    }
-    return null;
+      return null;
+    });
   }
 
   function isAlreadyLiked(btn) {
     if (!btn) return false;
     if (btn.getAttribute('aria-pressed') === 'true') return true;
     const label = (btn.getAttribute('aria-label') || '').toLowerCase();
-    if (label.includes('unlike') || label.includes('remove like')) return true;
+    if (label.includes('unlike') || label.includes('remove like') || label.includes('पसंद हटाएं')) return true;
     return false;
   }
 
@@ -498,26 +526,26 @@
   ]);
 
   function findSubscribeButton(container) {
-    const root = container || getActiveShortContainer();
     const selectors = [
       'ytd-subscribe-button-renderer button',
       'yt-subscribe-button-view-model button',
       'button[aria-label^="Subscribe" i]'
     ];
-    for (const sel of selectors) {
-      for (const btn of root.querySelectorAll(sel)) {
-        if (!isElementVisible(btn)) continue;
-        const txt = (btn.innerText || btn.textContent || '').trim().toLowerCase();
-        const label = (btn.getAttribute('aria-label') || '').trim().toLowerCase();
-        if (txt.includes('subscribed') || txt.includes('सदस्यता ली') || label.startsWith('unsubscribe')) continue;
-        if (SUB_EXACT_TEXTS.has(txt) || label.startsWith('subscribe')) return btn;
+    return searchShortsButton(container, (root) => {
+      for (const sel of selectors) {
+        for (const btn of root.querySelectorAll(sel)) {
+          if (!isElementVisible(btn)) continue;
+          const txt = (btn.innerText || btn.textContent || '').trim().toLowerCase();
+          const label = (btn.getAttribute('aria-label') || '').trim().toLowerCase();
+          if (txt.includes('subscribed') || txt.includes('सदस्यता ली') || label.startsWith('unsubscribe')) continue;
+          if (SUB_EXACT_TEXTS.has(txt) || label.startsWith('subscribe')) return btn;
+        }
       }
-    }
-    return null;
+      return null;
+    });
   }
 
   function findMoreButton(container) {
-    const root = container || getActiveShortContainer();
     const selectors = [
       '#menu button',
       'ytd-menu-renderer button',
@@ -525,16 +553,17 @@
       'button[aria-label*="Action menu" i]',
       'button[aria-label="More" i]'
     ];
-    for (const sel of selectors) {
-      for (const btn of root.querySelectorAll(sel)) {
-        if (isElementVisible(btn)) return btn;
+    return searchShortsButton(container, (root) => {
+      for (const sel of selectors) {
+        for (const btn of root.querySelectorAll(sel)) {
+          if (isElementVisible(btn)) return btn;
+        }
       }
-    }
-    return null;
+      return null;
+    });
   }
 
   function findDirectSaveButton(container) {
-    const root = container || getActiveShortContainer();
     const selectors = [
       '#save-button button',
       'ytd-button-renderer#save-button button',
@@ -543,21 +572,23 @@
       'button[aria-label*="Bookmark" i]',
       'button[aria-label*="Playlist" i]'
     ];
-    for (const sel of selectors) {
-      for (const btn of root.querySelectorAll(sel)) {
-        if (isElementVisible(btn)) return btn;
+    return searchShortsButton(container, (root) => {
+      for (const sel of selectors) {
+        for (const btn of root.querySelectorAll(sel)) {
+          if (isElementVisible(btn)) return btn;
+        }
       }
-    }
-    // Check YouTube 2026 label-under-icon view-models (e.g. "Save" text below bookmark icon)
-    for (const wrapper of root.querySelectorAll('yt-button-view-model, button-view-model, ytd-button-renderer, label')) {
-      if (!isElementVisible(wrapper)) continue;
-      const txt = (wrapper.innerText || wrapper.textContent || '').trim().toLowerCase();
-      if (txt === 'save' || txt === 'saved' || txt === 'सेव' || txt === 'सहेजें') {
-        const innerBtn = wrapper.querySelector('button, [role="button"]');
-        if (innerBtn && isElementVisible(innerBtn)) return innerBtn;
+      // Check YouTube 2026 label-under-icon view-models (e.g. "Save" text below bookmark icon)
+      for (const wrapper of root.querySelectorAll('yt-button-view-model, button-view-model, ytd-button-renderer, label')) {
+        if (!isElementVisible(wrapper)) continue;
+        const txt = (wrapper.innerText || wrapper.textContent || '').trim().toLowerCase();
+        if (txt === 'save' || txt === 'saved' || txt === 'सेव' || txt === 'सहेजें') {
+          const innerBtn = wrapper.querySelector('button, [role="button"]');
+          if (innerBtn && isElementVisible(innerBtn)) return innerBtn;
+        }
       }
-    }
-    return null;
+      return null;
+    });
   }
 
   async function saveActiveShort(container, token) {
@@ -682,19 +713,20 @@
 
   // --- YOUTUBE SHORTS COMMENT ---
   function findCommentButton(container) {
-    const root = container || getActiveShortContainer();
     const selectors = [
       '#comments-button button',
       'ytd-button-renderer#comments-button button',
       'button[aria-label*="comment" i]',
       'button[aria-label*="टिप्पणी" i]'
     ];
-    for (const sel of selectors) {
-      for (const btn of root.querySelectorAll(sel)) {
-        if (isElementVisible(btn)) return btn;
+    return searchShortsButton(container, (root) => {
+      for (const sel of selectors) {
+        for (const btn of root.querySelectorAll(sel)) {
+          if (isElementVisible(btn)) return btn;
+        }
       }
-    }
-    return null;
+      return null;
+    });
   }
 
   function querySelectorAllDeep(root, selector, maxNodes = 800) {
@@ -1235,6 +1267,12 @@
     const canFollowHere = !!subBtnCandidate;
     const canCommentHere = !!commentBtnCandidate;
 
+    if (wantLike && !canLikeHere) {
+      const reason = !likeBtnCandidate ? 'Like button not found on this Short' : 'Short already liked';
+      await sendLog('info', `Like skipped — ${reason}`, getActiveShortUrl());
+      shortsSinceLike = 0;
+      nextLikeGap = rollGap(settings.likeMinGap, settings.likeMaxGap, 3, 8);
+    }
     if (wantSave && !canSaveHere) {
       await sendLog('info', 'Save skipped — Save/More button not found on this Short', getActiveShortUrl());
       shortsSinceSave = 0;
@@ -1557,7 +1595,7 @@
       hudLog('info', `YT Shorts active (${durationMins}m)`);
       sendLog(
         'info',
-        `YT Shorts active: Like ${Math.round(settings.likeProbability * 100)}%(${settings.likeMinGap}-${settings.likeMaxGap}), Save ${Math.round(settings.saveProbability * 100)}%(${settings.saveMinGap}-${settings.saveMaxGap}), Sub ${Math.round(settings.followProbability * 100)}%(${settings.followMinGap}-${settings.followMaxGap}), Comment ${Math.round(settings.commentProbability * 100)}%(${settings.commentMinGap}-${settings.commentMaxGap})`,
+        `YT Shorts (${EXT_VERSION}) active: Like ${Math.round(settings.likeProbability * 100)}%(${settings.likeMinGap}-${settings.likeMaxGap}), Save ${Math.round(settings.saveProbability * 100)}%(${settings.saveMinGap}-${settings.saveMaxGap}), Sub ${Math.round(settings.followProbability * 100)}%(${settings.followMinGap}-${settings.followMaxGap}), Comment ${Math.round(settings.commentProbability * 100)}%(${settings.commentMinGap}-${settings.commentMaxGap})`,
         getActiveShortUrl()
       );
     }
@@ -1602,7 +1640,8 @@
     nextCommentGap = clampGap(nextCommentGap, s.commentMinGap, s.commentMaxGap);
   }
 
-  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  const onMessageListener = (message, sender, sendResponse) => {
+    if (instanceDestroyed) return false;
     if (message.type === 'START') {
       start(message);
       sendResponse({ success: true, running: true });
@@ -1614,10 +1653,11 @@
       sendResponse({ success: true });
     }
     return true;
-  });
+  };
+  chrome.runtime.onMessage.addListener(onMessageListener);
 
-  chrome.storage.onChanged.addListener((changes, areaName) => {
-    if (areaName !== 'local') return;
+  const onStorageChangeListener = (changes, areaName) => {
+    if (instanceDestroyed || areaName !== 'local') return;
     if (changes.ig_auto_settings && changes.ig_auto_settings.newValue) {
       applyLiveSettingsUpdate(changes.ig_auto_settings.newValue);
     }
@@ -1629,14 +1669,55 @@
         start(st);
       }
     }
-  });
+  };
+  chrome.storage.onChanged.addListener(onStorageChangeListener);
 
-  window.addEventListener('yt-navigate-finish', () => {
-    ensureHud();
-  });
+  const onYtNavigateListener = () => {
+    if (!instanceDestroyed) ensureHud();
+  };
+  window.addEventListener('yt-navigate-finish', onYtNavigateListener);
+
+  function destroyInstance() {
+    if (instanceDestroyed) return;
+    instanceDestroyed = true;
+    isRunning = false;
+    isPaused = false;
+    runToken++;
+    if (loopTimeout) {
+      clearTimeout(loopTimeout);
+      loopTimeout = null;
+    }
+    if (hudTimerInterval) {
+      clearInterval(hudTimerInterval);
+      hudTimerInterval = null;
+    }
+    if (activeSleepResolve) {
+      const fn = activeSleepResolve;
+      activeSleepResolve = null;
+      fn();
+    }
+    releasePauseLock();
+    try { chrome.runtime.onMessage.removeListener(onMessageListener); } catch (e) {}
+    try { chrome.storage.onChanged.removeListener(onStorageChangeListener); } catch (e) {}
+    try { window.removeEventListener('yt-navigate-finish', onYtNavigateListener); } catch (e) {}
+    try {
+      if (hudContainer && hudContainer.parentNode) hudContainer.parentNode.removeChild(hudContainer);
+    } catch (e) {}
+    if (window.__ytShortsAutoEngagerInstance === instanceObj) {
+      instanceObj.active = false;
+    }
+  }
+
+  const instanceObj = {
+    runtimeId: CURRENT_RUNTIME_ID,
+    active: true,
+    destroy: destroyInstance
+  };
+  window.__ytShortsAutoEngagerInstance = instanceObj;
 
   (async () => {
     const st = await getState();
+    if (instanceDestroyed) return;
     if (st.isRunning) {
       start(st);
     } else {

@@ -2,7 +2,10 @@ document.addEventListener('DOMContentLoaded', () => {
   // DOM refs
   const masterToggle = document.getElementById('masterToggle');
   const statusBadge = document.getElementById('statusBadge');
+  const versionBadge = document.getElementById('versionBadge');
   const hint = document.getElementById('hint');
+  const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.2';
+  if (versionBadge) versionBadge.textContent = EXT_VERSION;
 
   // Session Timer elements
   const countdownBadge = document.getElementById('countdownBadge');
@@ -91,6 +94,7 @@ document.addEventListener('DOMContentLoaded', () => {
   let statsInterval = null;
   let loggedStats = { reelsWatched: 0, liked: 0, saved: 0, followed: 0, commented: 0 };
   let logSeeded = false;
+  let settingsLoaded = false;
 
   function orDefault(value, fallback) {
     return value === undefined || value === null || value === '' ? fallback : value;
@@ -233,6 +237,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
       renderCommentRows(settings.commentTexts || []);
       updateCommentNote();
+      settingsLoaded = true;
     } catch (e) {
       console.error('Failed to load settings:', e);
     }
@@ -290,6 +295,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // Debounced & flushable save
   let saveTimeout = null;
   async function persistSettingsNow() {
+    if (!settingsLoaded) return;
     try {
       const settings = collectSettingsFromUI();
       await chrome.runtime.sendMessage({ type: 'SET_SETTINGS', settings });
@@ -770,7 +776,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function buildCopyLogText() {
     const header = [
-      '=== Reels & Shorts Auto-Engager — Action Log ===',
+      `=== Reels & Shorts Auto-Engager (${EXT_VERSION}) — Action Log ===`,
       `Copied At: ${new Date().toLocaleString()}`,
       `Stats: Reels/Shorts=${stats.reelsWatched || 0} | Liked=${stats.liked || 0} | Saved=${stats.saved || 0} | Followed/Sub=${stats.followed || 0} | Commented=${stats.commented || 0}`,
       '--------------------------------------------------'

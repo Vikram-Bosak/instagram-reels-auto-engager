@@ -1,0 +1,29 @@
+# Changelog — Reels & Shorts Auto-Engager
+
+Every release is tagged in Git so you can easily inspect changes or restore/revert to any previous version.
+
+---
+
+## v3.2 (Current)
+- **Version Tracking System**:
+  - Updated extension manifest to `version: "3.2.0"` (`version_name: "v3.2"`).
+  - Added visible `v3.2` badge in Side Panel header (`panel.html`), in-page HUD headers (`content.js`, `youtube_content.js`), Session Start log (`background.js`), and Copy All export header (`panel.js`).
+  - Added `CHANGELOG.md` for version-by-version rollback tracking.
+- **Fix: Watching Only / Actions Not Firing & Diagnostics**:
+  - Replaced static `window.__igAutoEngagerLoaded` / `window.__ytShortsAutoEngagerLoaded` boolean guards with runtime-ID instance teardown (`destroyInstance()`), so reloading or updating the extension immediately replaces stale content scripts on open tabs without dead extension-context errors.
+  - Fixed `TOGGLE_RUN` storage write order in `background.js` (reset `STATS` and `LOGS` before writing `STATE.isRunning = true`) so `storage.onChanged` startup logs cannot race with log clearing.
+  - Added `settingsLoaded` guard in `panel.js` so settings cannot be saved over with pre-load DOM defaults if Start is clicked early.
+  - Added `wantLike && !canLikeHere` logging and gap reset in both `content.js` and `youtube_content.js` so Like skips are always logged with the reel/Short URL instead of failing silently.
+  - Hardened `findLikeButton` in `content.js` (scanning `[tabindex="0"]` and `svg[aria-label]`) and added `searchShortsButton` root fallback + `toggle-button-view-model button` / Hindi aria-label support in `youtube_content.js`.
+
+---
+
+## Prior Milestones (Pre-v3.2 Git History)
+- `dc9c715`: Reset Session Stats, HUD counters, and Action Log to `0` when starting a new session (while keeping hourly safety limits).
+- `302caaf`: Fixed false-positive closed Comments panel detection on YouTube Shorts so auto-open works reliably.
+- `5b8258a`: Fixed double-swipe skipping (`waitUntilAdvanced` polling), kept YouTube Comments panel open after commenting, and restricted automation to a single active tab (`GET_TAB_IDENTITY`).
+- `a52c39b`: Supported comma-separated, line-by-line, and quoted CSV comment uploads.
+- `7a2dbb7`: Added one-click `📋 Copy All` and `🗑️ Clear` buttons beside Action Log with engaged video links summary.
+- `739bdf6`: Fixed YouTube Shorts 2026 Comments panel footer (`Add a comment...`), Shadow DOM lookup, and Save button label detection.
+- `82b7e62`: Added YouTube Shorts support (`youtube_content.js`) alongside Instagram Reels with clickable video links and pause-on-stop lock.
+- `852368d`: Added clickable reel video links in Action Log for Like, Save, Follow, Comment, and Watched entries.

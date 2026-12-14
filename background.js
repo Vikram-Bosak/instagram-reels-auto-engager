@@ -1,5 +1,7 @@
-// Background Service Worker for Instagram Reels Auto-Engager
+// Background Service Worker for Instagram Reels & YouTube Shorts Auto-Engager
 // Handles state management, session timer auto-stop, safety limits, stats, and side-panel integration.
+
+const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.2';
 
 const STORAGE_KEYS = {
   SETTINGS: 'ig_auto_settings',
@@ -484,6 +486,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
 
         sendResponse({
+          version: EXT_VERSION,
           isRunning: currentStateObj.isRunning || false,
           startedAt: currentStateObj.startedAt || null,
           sessionEndAt: currentStateObj.sessionEndAt || null,
@@ -525,6 +528,24 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         state.startedAt = startedAt;
         state.sessionEndAt = sessionEndAt;
 
+        if (willRun && sessionEndAt) {
+          // Fresh session: reset Session Stats to 0 and clear old Action Log BEFORE updating state
+          // so storage.onChanged listeners never race with log clearing.
+          await chrome.storage.local.set({
+            [STORAGE_KEYS.STATS]: { ...DEFAULT_STATS, sessionStart: startedAt },
+            [STORAGE_KEYS.LOGS]: []
+          });
+          chrome.alarms.create('sessionExpiry', { when: sessionEndAt });
+          await appendLog('info', `Session started (${EXT_VERSION}, ${durationMins}m)`);
+        } else {
+          chrome.alarms.clear('sessionExpiry').catch(() => {});
+          await appendLog('info', 'Session stopped by user');
+          const stats = await chrome.storage.local.get(STORAGE_KEYS.STATS);
+          const currentStats = { ...DEFAULT_STATS, ...(stats[STORAGE_KEYS.STATS] || {}) };
+          currentStats.sessionStart = null;
+          await chrome.storage.local.set({ [STORAGE_KEYS.STATS]: currentStats });
+        }
+
         await chrome.storage.local.set({
           [STORAGE_KEYS.STATE]: {
             isRunning: willRun,
@@ -535,23 +556,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             reason: null
           }
         });
-
-        if (willRun && sessionEndAt) {
-          // Fresh session: reset Session Stats to 0 and start a clean Action Log (keep hourly safety limits)
-          await chrome.storage.local.set({
-            [STORAGE_KEYS.STATS]: { ...DEFAULT_STATS, sessionStart: startedAt },
-            [STORAGE_KEYS.LOGS]: []
-          });
-          chrome.alarms.create('sessionExpiry', { when: sessionEndAt });
-          await appendLog('info', `Session started (${durationMins}m)`);
-        } else {
-          chrome.alarms.clear('sessionExpiry').catch(() => {});
-          await appendLog('info', 'Session stopped by user');
-          const stats = await chrome.storage.local.get(STORAGE_KEYS.STATS);
-          const currentStats = { ...DEFAULT_STATS, ...(stats[STORAGE_KEYS.STATS] || {}) };
-          currentStats.sessionStart = null;
-          await chrome.storage.local.set({ [STORAGE_KEYS.STATS]: currentStats });
-        }
 
         // Ensure content script is injected and ready in all open Instagram tabs
         await injectIntoOpenTabs();
