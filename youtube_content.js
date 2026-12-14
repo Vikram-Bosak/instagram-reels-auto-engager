@@ -722,18 +722,39 @@
     return results;
   }
 
+  function isCommentsPanelActuallyOpen(p) {
+    if (!isElementVisible(p)) return false;
+    const vis = p.getAttribute('visibility');
+    if (vis === 'ENGAGEMENT_PANEL_VISIBILITY_HIDDEN') return false;
+    const targetId = (p.getAttribute('target-id') || '').toLowerCase();
+    if (targetId && !targetId.includes('comment')) return false;
+
+    const rect = p.getBoundingClientRect();
+    if (rect.width < 150 || rect.height < 150) return false;
+
+    // Must contain either EXPANDED state OR visible comment content/header/box
+    if (vis === 'ENGAGEMENT_PANEL_VISIBILITY_EXPANDED') return true;
+    const hasCommentMarkers = querySelectorAllDeep(
+      p,
+      '#contenteditable-root, ytd-comment-simplebox-renderer, ytd-comment-thread-renderer, #placeholder-area, #simplebox-placeholder, ytd-comments'
+    ).some(isElementVisible);
+    if (hasCommentMarkers) return true;
+
+    const txt = (p.innerText || '').trim().toLowerCase();
+    return txt.includes('comments') && (txt.includes('add a comment') || txt.includes('top comments') || txt.includes('newest'));
+  }
+
   function getExpandedCommentsPanel() {
     const selectors = [
       'ytd-engagement-panel-section-list-renderer[target-id*="comments" i][visibility="ENGAGEMENT_PANEL_VISIBILITY_EXPANDED"]',
-      'ytd-engagement-panel-section-list-renderer[visibility="ENGAGEMENT_PANEL_VISIBILITY_EXPANDED"]',
       'ytd-engagement-panel-section-list-renderer[target-id*="comments" i]',
-      'ytd-shorts #anchored-panel',
       '#anchored-panel ytd-engagement-panel-section-list-renderer',
+      'ytd-shorts #anchored-panel',
       'ytd-anchored-panel-renderer'
     ];
     for (const sel of selectors) {
       for (const p of document.querySelectorAll(sel)) {
-        if (isElementVisible(p)) return p;
+        if (isCommentsPanelActuallyOpen(p)) return p;
       }
     }
     return null;
@@ -817,7 +838,6 @@
         try { el.scrollIntoView({ block: 'nearest' }); } catch (e) {}
         const clickable = el.closest('ytd-comment-simplebox-renderer, #placeholder-area, [role="button"], button') || el;
         syntheticClick(clickable);
-        if (clickable !== el) syntheticClick(el);
         return true;
       }
     }
@@ -955,7 +975,7 @@
           return false;
         }
         commentBtn.click();
-        for (let i = 0; i < 16; i++) {
+        for (let i = 0; i < 18; i++) {
           if (!isAlive(token)) return false;
           panel = getExpandedCommentsPanel();
           if (panel) break;
@@ -975,9 +995,9 @@
 
       let field = findYtCommentInput(panel);
       if (!field) {
-        for (let attempt = 0; attempt < 3 && !field; attempt++) {
+        for (let attempt = 0; attempt < 5 && !field; attempt++) {
           clickYtCommentPlaceholder(panel);
-          for (let i = 0; i < 6; i++) {
+          for (let i = 0; i < 5; i++) {
             await waitWithToken(200, token);
             if (!isAlive(token)) return false;
             field = findYtCommentInput(panel);
