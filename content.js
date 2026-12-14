@@ -1597,6 +1597,13 @@
       sessionEndAt = sessionStartedAt + durationMins * 60 * 1000;
     }
 
+    // Reset HUD session counters when starting a fresh session
+    sessionCounts.reels = 0;
+    sessionCounts.liked = 0;
+    sessionCounts.saved = 0;
+    sessionCounts.followed = 0;
+    sessionCounts.commented = 0;
+
     reelsSinceLike = 0;
     nextLikeGap = rollGap(settings.likeMinGap, settings.likeMaxGap, 3, 8);
     reelsSinceSave = 0;

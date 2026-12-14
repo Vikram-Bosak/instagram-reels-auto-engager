@@ -538,6 +538,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
       const response = await chrome.runtime.sendMessage({ type: 'TOGGLE_RUN' });
       if (response) {
+        if (response.isRunning) {
+          loggedStats = { reelsWatched: 0, liked: 0, saved: 0, followed: 0, commented: 0 };
+          lastLogsSignature = '';
+        }
         await refreshState();
         if (starting) {
           showHint(`🚀 सेशन शुरू! ठीक ${response.durationMins || 15} मिनट बाद यह अपने आप बंद हो जाएगा।`);
