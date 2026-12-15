@@ -65,6 +65,10 @@ header h1 {
   background: #4caf50;
   color: #fff;
 }
+.status-badge.paused {
+  background: #f59e0b;
+  color: #111;
+}
 .status-badge.stopped {
   background: #f44336;
   color: #fff;
@@ -73,14 +77,16 @@ header h1 {
 .controls {
   display: flex;
   justify-content: center;
+  align-items: center;
+  gap: 10px;
   margin: 8px 0;
 }
 
 .master-btn {
-  padding: 16px 48px;
+  padding: 14px 30px;
   border: none;
   border-radius: 40px;
-  font-size: 20px;
+  font-size: 18px;
   font-weight: 700;
   background: linear-gradient(45deg, #f09433, #e6683c);
   color: #fff;
@@ -95,6 +101,28 @@ header h1 {
 }
 .master-btn.running {
   background: #dc2743;
+}
+
+.pause-btn {
+  padding: 14px 22px;
+  border: none;
+  border-radius: 40px;
+  font-size: 16px;
+  font-weight: 700;
+  background: #f59e0b;
+  color: #111;
+  cursor: pointer;
+  transition: transform 0.1s, opacity 0.2s, background 0.2s;
+}
+.pause-btn:hover {
+  opacity: 0.88;
+}
+.pause-btn:active {
+  transform: scale(0.96);
+}
+.pause-btn.resumed {
+  background: #10b981;
+  color: #fff;
 }
 
 .hint {

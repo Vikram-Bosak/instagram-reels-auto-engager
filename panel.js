@@ -1,10 +1,11 @@
 document.addEventListener('DOMContentLoaded', () => {
   // DOM refs
   const masterToggle = document.getElementById('masterToggle');
+  const pauseToggle = document.getElementById('pauseToggle');
   const statusBadge = document.getElementById('statusBadge');
   const versionBadge = document.getElementById('versionBadge');
   const hint = document.getElementById('hint');
-  const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.2';
+  const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.3';
   if (versionBadge) versionBadge.textContent = EXT_VERSION;
 
   // Session Timer elements
@@ -88,7 +89,7 @@ document.addEventListener('DOMContentLoaded', () => {
     hint.hidden = true;
   }
 
-  let currentState = { isRunning: false, sessionEndAt: null };
+  let currentState = { isRunning: false, isPaused: false, sessionEndAt: null };
   let stats = { reelsWatched: 0, liked: 0, saved: 0, followed: 0, commented: 0, sessionStart: null };
   let logEntries = [];
   let statsInterval = null;
@@ -468,12 +469,30 @@ document.addEventListener('DOMContentLoaded', () => {
     if (st.isRunning) {
       masterToggle.textContent = 'Stop';
       masterToggle.className = 'master-btn running';
-      statusBadge.textContent = 'Running';
-      statusBadge.className = 'status-badge running';
+      if (st.isPaused) {
+        statusBadge.textContent = 'Paused ⏸️';
+        statusBadge.className = 'status-badge paused';
+        if (pauseToggle) {
+          pauseToggle.hidden = false;
+          pauseToggle.textContent = '▶️ Resume';
+          pauseToggle.className = 'pause-btn resumed';
+        }
+      } else {
+        statusBadge.textContent = 'Running';
+        statusBadge.className = 'status-badge running';
+        if (pauseToggle) {
+          pauseToggle.hidden = false;
+          pauseToggle.textContent = '⏸️ Pause';
+          pauseToggle.className = 'pause-btn';
+        }
+      }
       renderCountdown(remainingSec !== undefined ? remainingSec : 0);
     } else {
       masterToggle.textContent = 'Start';
       masterToggle.className = 'master-btn';
+      if (pauseToggle) {
+        pauseToggle.hidden = true;
+      }
       if (st.sessionComplete) {
         statusBadge.textContent = 'Session Complete ✅';
         statusBadge.className = 'status-badge running';
@@ -499,6 +518,7 @@ document.addEventListener('DOMContentLoaded', () => {
         updateUI(
           {
             isRunning: response.isRunning,
+            isPaused: response.isPaused,
             sessionEndAt: response.sessionEndAt,
             sessionComplete: response.sessionComplete
           },
@@ -516,6 +536,25 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     } catch (e) {
       console.error('Refresh state error:', e);
+    }
+  }
+
+  async function togglePause() {
+    try {
+      clearHint();
+      if (!currentState.isRunning) return;
+      const response = await chrome.runtime.sendMessage({ type: 'TOGGLE_PAUSE' });
+      if (response && !response.error) {
+        await refreshState();
+        if (response.isPaused) {
+          showHint('⏸️ सेशन इसी वीडियो पर पॉज़ हो गया है! आप यहाँ रुककर देख सकते हैं और Resume दबाने पर गिनती वहीं से आगे बढ़ेगी।');
+        } else {
+          showHint('▶️ सेशन वहीं से दोबारा शुरू हो गया है!');
+        }
+      }
+    } catch (e) {
+      console.error('Pause toggle error:', e);
+      showHint('Error: ' + e.message);
     }
   }
 
@@ -669,6 +708,7 @@ document.addEventListener('DOMContentLoaded', () => {
         updateUI(
           {
             isRunning: response.isRunning,
+            isPaused: response.isPaused,
             sessionEndAt: response.sessionEndAt,
             sessionComplete: response.sessionComplete
           },
@@ -690,6 +730,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Event Listeners
   masterToggle.addEventListener('click', toggleRun);
+  if (pauseToggle) pauseToggle.addEventListener('click', togglePause);
 
   minWatchPercent.addEventListener('input', () => {
     updateWatchSummary();

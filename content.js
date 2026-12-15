@@ -4,7 +4,7 @@
   'use strict';
 
   const CURRENT_RUNTIME_ID = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id) ? chrome.runtime.id : 'ig-local';
-  const EXT_VERSION = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.2';
+  const EXT_VERSION = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.3';
   const prevInst = window.__igAutoEngagerInstance;
   if (prevInst && prevInst.runtimeId === CURRENT_RUNTIME_ID && prevInst.active) {
     console.log('[Instagram Reels Auto-Engager] Already active in this tab.');
@@ -16,6 +16,8 @@
 
   let instanceDestroyed = false;
   let hudTimerInterval = null;
+  let keepAliveInterval = null;
+  let keepAliveListenersAttached = false;
   console.log(`[Instagram Reels Auto-Engager ${EXT_VERSION}] Content script initialized.`);
 
   let isRunning = false;
@@ -26,9 +28,11 @@
   let runToken = 0;
   let loopTimeout = null;
   let activeSleepResolve = null;
+  let activeSleepCheck = null;
   let reelCount = 0;
   let sessionStartedAt = null;
   let sessionEndAt = null;
+  let pausedRemainingMs = null;
   let cachedSettings = null;
 
   // Realistic human pacing and action gap counters
@@ -144,6 +148,15 @@
     }
   }
 
+  async function getStoredStats() {
+    try {
+      const result = await chrome.storage.local.get('ig_auto_stats');
+      return result.ig_auto_stats || null;
+    } catch (e) {
+      return null;
+    }
+  }
+
   async function sendLog(action, detail, url) {
     try {
       await chrome.runtime.sendMessage({ type: 'LOG_EVENT', action, detail, url: url || '' });
@@ -214,9 +227,12 @@
       });
 
       hudContainer.innerHTML = `
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; border-bottom:1px solid #333; padding-bottom:6px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; border-bottom:1px solid #333; padding-bottom:6px;">
           <strong style="background: linear-gradient(45deg, #f09433, #dc2743); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">📱 Reels Engager ${EXT_VERSION}</strong>
-          <span id="hudTimer" style="font-size:11px; color:#10b981; font-weight:700;">--:--</span>
+          <div style="display:flex; align-items:center; gap:6px;">
+            <button id="hudPauseBtn" type="button" style="display:none; pointer-events:auto; cursor:pointer; background:#f59e0b; color:#111; border:none; border-radius:999px; padding:2px 8px; font-size:10px; font-weight:700;">⏸ Pause</button>
+            <span id="hudTimer" style="font-size:11px; color:#10b981; font-weight:700;">--:--</span>
+          </div>
         </div>
         <div style="font-size:11px; margin-bottom:6px; color:#bbb;" id="hudStatus">Status: Idle</div>
         <div style="display:grid; grid-template-columns: repeat(5, 1fr); gap:6px; text-align:center; font-size:10px; margin-bottom:6px;">
@@ -232,32 +248,66 @@
       document.body.appendChild(hudContainer);
       hudEls.status = hudContainer.querySelector('#hudStatus');
       hudEls.timer = hudContainer.querySelector('#hudTimer');
+      hudEls.pauseBtn = hudContainer.querySelector('#hudPauseBtn');
       hudEls.reels = hudContainer.querySelector('#hudReels');
       hudEls.liked = hudContainer.querySelector('#hudLiked');
       hudEls.saved = hudContainer.querySelector('#hudSaved');
       hudEls.followed = hudContainer.querySelector('#hudFollowed');
       hudEls.commented = hudContainer.querySelector('#hudCommented');
       hudEls.log = hudContainer.querySelector('#hudLog');
+
+      if (hudEls.pauseBtn) {
+        hudEls.pauseBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          try {
+            const vid = findVisibleVideo();
+            const c = vid ? getActiveReelContainer(vid) : null;
+            chrome.runtime.sendMessage({ type: 'TOGGLE_PAUSE', url: getActiveReelUrl(c, vid) }).catch(() => {});
+          } catch (err) {}
+        });
+      }
+      updateHudCounts();
     } catch (e) {}
+  }
+
+  function updateHudCounts() {
+    if (hudEls.reels) hudEls.reels.textContent = sessionCounts.reels;
+    if (hudEls.liked) hudEls.liked.textContent = sessionCounts.liked;
+    if (hudEls.saved) hudEls.saved.textContent = sessionCounts.saved;
+    if (hudEls.followed) hudEls.followed.textContent = sessionCounts.followed;
+    if (hudEls.commented) hudEls.commented.textContent = sessionCounts.commented;
+    if (hudEls.pauseBtn) {
+      if (!isRunning) {
+        hudEls.pauseBtn.style.display = 'none';
+      } else {
+        hudEls.pauseBtn.style.display = 'inline-block';
+        if (isPaused) {
+          hudEls.pauseBtn.textContent = '▶ Resume';
+          hudEls.pauseBtn.style.background = '#10b981';
+          hudEls.pauseBtn.style.color = '#fff';
+        } else {
+          hudEls.pauseBtn.textContent = '⏸ Pause';
+          hudEls.pauseBtn.style.background = '#f59e0b';
+          hudEls.pauseBtn.style.color = '#111';
+        }
+      }
+    }
   }
 
   function hudSetStatus(text, tone) {
     ensureHud();
     if (hudEls.status) {
       hudEls.status.textContent = text;
-      hudEls.status.style.color = tone === 'running' ? '#10b981' : (tone === 'stopped' ? '#ef4444' : '#bbb');
+      hudEls.status.style.color = tone === 'running' ? '#10b981' : (tone === 'paused' ? '#f59e0b' : (tone === 'stopped' ? '#ef4444' : '#bbb'));
     }
+    updateHudCounts();
     console.log(`[Reels Auto-Engager] Status: ${text}`);
   }
 
   function hudLog(kind, text) {
     ensureHud();
     if (hudEls.log) hudEls.log.textContent = `[${kind.toUpperCase()}] ${text}`;
-    if (hudEls.reels) hudEls.reels.textContent = sessionCounts.reels;
-    if (hudEls.liked) hudEls.liked.textContent = sessionCounts.liked;
-    if (hudEls.saved) hudEls.saved.textContent = sessionCounts.saved;
-    if (hudEls.followed) hudEls.followed.textContent = sessionCounts.followed;
-    if (hudEls.commented) hudEls.commented.textContent = sessionCounts.commented;
+    updateHudCounts();
     console.log(`[Reels Auto-Engager ${kind}] ${text}`);
   }
 
@@ -266,16 +316,36 @@
       if (typeof destroyInstance === 'function') destroyInstance();
       return;
     }
-    if (!isRunning || !sessionEndAt) {
+    if (!isRunning) {
+      if (hudEls.timer) {
+        hudEls.timer.textContent = '--:--';
+        hudEls.timer.style.color = '#10b981';
+      }
+      return;
+    }
+    if (isPaused) {
+      const rem = Math.max(0, Math.floor((pausedRemainingMs || 0) / 1000));
+      const mins = String(Math.floor(rem / 60)).padStart(2, '0');
+      const secs = String(rem % 60).padStart(2, '0');
+      if (hudEls.timer) {
+        hudEls.timer.textContent = `${mins}:${secs}`;
+        hudEls.timer.style.color = '#f59e0b';
+      }
+      return;
+    }
+    if (!sessionEndAt) {
       if (hudEls.timer) hudEls.timer.textContent = '--:--';
       return;
     }
     const remaining = Math.max(0, Math.floor((sessionEndAt - Date.now()) / 1000));
     const mins = String(Math.floor(remaining / 60)).padStart(2, '0');
     const secs = String(remaining % 60).padStart(2, '0');
-    if (hudEls.timer) hudEls.timer.textContent = `${mins}:${secs}`;
+    if (hudEls.timer) {
+      hudEls.timer.textContent = `${mins}:${secs}`;
+      hudEls.timer.style.color = '#10b981';
+    }
 
-    if (remaining <= 0 && isRunning) {
+    if (remaining <= 0 && isRunning && !isPaused) {
       const minsDone = cachedSettings ? cachedSettings.sessionDuration : 15;
       console.log('[Reels Auto-Engager] Timer reached 00:00! Auto-stopping session.');
       requestStop(`Session timer finished (${minsDone}m complete)`);
@@ -300,20 +370,33 @@
 
   function waitWithToken(ms, token) {
     return new Promise(resolve => {
-      if (!isRunning || token !== runToken) {
+      if (!isRunning || isPaused || token !== runToken) {
         resolve(false);
         return;
       }
+      const deadline = Date.now() + Math.max(0, ms);
+      let done = false;
       const finish = (ok) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
         if (activeSleepResolve === onCancel) activeSleepResolve = null;
+        if (activeSleepCheck === checkDeadline) activeSleepCheck = null;
         resolve(ok);
       };
-      const timer = setTimeout(() => finish(isRunning && token === runToken), ms);
-      const onCancel = () => {
-        clearTimeout(timer);
-        finish(false);
+      const checkDeadline = () => {
+        if (!isRunning || isPaused || token !== runToken) {
+          finish(false);
+          return;
+        }
+        if (Date.now() >= deadline) {
+          finish(true);
+        }
       };
+      const timer = setTimeout(() => finish(isRunning && !isPaused && token === runToken), ms);
+      const onCancel = () => finish(false);
       activeSleepResolve = onCancel;
+      activeSleepCheck = checkDeadline;
     });
   }
 
@@ -941,7 +1024,7 @@
       return true;
     }
 
-    // Method 3: Scrollable container & window scroll + PageDown + wheel fallback
+    // Method 3: Scrollable container & window scroll first, wheel only if scroll did not move
     const video = findVisibleVideo();
     const scroller = video ? scrollableAncestor(video) : null;
     if (scroller) {
@@ -949,6 +1032,12 @@
     } else {
       window.scrollBy({ top: window.innerHeight * 0.95, behavior: 'smooth' });
     }
+    const movedByScroll = await waitUntilAdvanced(1200);
+    if (movedByScroll || !isAlive(token)) {
+      await waitWithToken(300, token);
+      return didAdvance() || movedByScroll;
+    }
+
     (document.querySelector('main') || document.body).dispatchEvent(new WheelEvent('wheel', {
       deltaY: 900,
       bubbles: true,
@@ -956,8 +1045,8 @@
       composed: true
     }));
 
-    await waitWithToken(900, token);
-    return true;
+    const movedByWheel = await waitUntilAdvanced(1200);
+    return didAdvance() || movedByWheel;
   }
 
   // --- POST COMMENT ---
@@ -1261,7 +1350,7 @@
 
     // Wait briefly if video is still transitioning into view
     let video = findVisibleVideo();
-    for (let i = 0; i < 5 && !video && isAlive(token); i++) {
+    for (let i = 0; i < 8 && !video && isAlive(token); i++) {
       await waitWithToken(300, token);
       video = findVisibleVideo();
     }
@@ -1276,11 +1365,21 @@
         if (isAlive(token)) loopTimeout = setTimeout(() => processReel(token), 200);
         return false;
       }
-      // On feed/reels without a video currently centered: scroll down to find one
-      await advanceReel(token);
+      // On feed/reels without a video currently centered: scroll down and count if we advanced
+      const preSkipUrl = getActiveReelUrl(null, null);
+      const moved = await advanceReel(token);
+      if (moved) {
+        reelCount++;
+        sessionCounts.reels++;
+        updateHudCounts();
+        await sendAction('reel', `Skipped empty slot #${reelCount}`, preSkipUrl);
+        hudLog('reel', `Skipped empty slot #${reelCount}`);
+      }
       if (isAlive(token)) loopTimeout = setTimeout(() => processReel(token), 400);
       return false;
     }
+
+    ensureActiveVideoPlaying();
 
     // Wait briefly for video.duration metadata if not yet ready
     for (let i = 0; i < 4 && (!Number.isFinite(video.duration) || video.duration <= 0) && isAlive(token); i++) {
@@ -1302,10 +1401,11 @@
         await sendLog('info', `Skipped reel (blacklist keyword: "${hit}")`, initialReelUrl);
         await waitWithToken(randomDelay(1400, 2500), token);
         if (!isAlive(token)) return false;
-        await advanceReel(token);
-        if (!isAlive(token)) return false;
+        const moved = await advanceReel(token);
+        if (!moved && !isAlive(token)) return false;
         reelCount++;
         sessionCounts.reels++;
+        updateHudCounts();
         await sendAction('reel', `Skipped reel #${reelCount}`, initialReelUrl);
         hudLog('reel', `Skipped reel #${reelCount}`);
         if (isAlive(token)) loopTimeout = setTimeout(() => processReel(token), 400);
@@ -1579,12 +1679,13 @@
 
     const watchedReelUrl = getReelUrl() || initialReelUrl;
 
-    // 9. Advance / Swipe Up
-    await advanceReel(token);
-    if (!isAlive(token)) return false;
+    // 9. Advance / Swipe Up and immediately sync watch count
+    const moved = await advanceReel(token);
+    if (!moved && !isAlive(token)) return false;
 
     reelCount++;
     sessionCounts.reels++;
+    updateHudCounts();
     await sendAction('reel', `Watched reel #${reelCount} (${Math.round(targetPct)}%)`, watchedReelUrl);
     hudLog('reel', `Watched reel #${reelCount}`);
 
@@ -1595,42 +1696,126 @@
     return true;
   }
 
-  // --- START & STOP HANDLERS ---
+  // --- BACKGROUND TAB PLAYBACK KEEP-ALIVE ---
+  function ensureActiveVideoPlaying() {
+    if (!isRunning || isPaused || pauseLockActive || instanceDestroyed) return;
+    try {
+      const v = findVisibleVideo();
+      if (v && v.paused && !v.ended) {
+        const p = v.play();
+        if (p && typeof p.catch === 'function') {
+          p.catch((err) => {
+            if (err && err.name === 'NotAllowedError' && !v.muted) {
+              try {
+                v.muted = true;
+                v.play().catch(() => {});
+              } catch (e2) {}
+            }
+          });
+        }
+      }
+    } catch (e) {}
+  }
+
+  function onVideoPausedWhileRunning(e) {
+    if (!isRunning || isPaused || pauseLockActive || instanceDestroyed) return;
+    const t = e && e.target;
+    if (!t || t.tagName !== 'VIDEO') return;
+    setTimeout(ensureActiveVideoPlaying, 40);
+    setTimeout(ensureActiveVideoPlaying, 250);
+  }
+
+  function onVisibilityOrBlurKeepAlive() {
+    if (!isRunning || isPaused || pauseLockActive || instanceDestroyed) return;
+    setTimeout(ensureActiveVideoPlaying, 50);
+    setTimeout(ensureActiveVideoPlaying, 250);
+    setTimeout(ensureActiveVideoPlaying, 800);
+  }
+
+  function activateKeepAlive() {
+    if (!keepAliveListenersAttached) {
+      keepAliveListenersAttached = true;
+      document.addEventListener('pause', onVideoPausedWhileRunning, true);
+      document.addEventListener('visibilitychange', onVisibilityOrBlurKeepAlive, true);
+      window.addEventListener('blur', onVisibilityOrBlurKeepAlive, true);
+    }
+    if (!keepAliveInterval) {
+      keepAliveInterval = setInterval(() => {
+        if (!isRunning || isPaused || instanceDestroyed) return;
+        ensureActiveVideoPlaying();
+        if (typeof activeSleepCheck === 'function') activeSleepCheck();
+      }, 900);
+    }
+    ensureActiveVideoPlaying();
+  }
+
+  function deactivateKeepAlive() {
+    if (keepAliveInterval) {
+      clearInterval(keepAliveInterval);
+      keepAliveInterval = null;
+    }
+    if (keepAliveListenersAttached) {
+      keepAliveListenersAttached = false;
+      document.removeEventListener('pause', onVideoPausedWhileRunning, true);
+      document.removeEventListener('visibilitychange', onVisibilityOrBlurKeepAlive, true);
+      window.removeEventListener('blur', onVisibilityOrBlurKeepAlive, true);
+    }
+  }
+
+  // --- START, PAUSE, RESUME & STOP HANDLERS ---
   async function start(payload) {
-    if (isRunning) return;
+    if (isRunning && !isPaused) return;
     const st = await getState();
     const allowed = await isAuthorizedTab(payload && payload.activeTabId ? payload : st);
     if (!allowed) return;
 
+    const alreadyPausedInState = !!(payload && payload.isPaused) || (!!st.isPaused && !(payload && payload.type === 'START'));
+
     releasePauseLock();
     isRunning = true;
-    isPaused = false;
+    isPaused = alreadyPausedInState;
     runToken++;
     const myToken = runToken;
-    reelCount = 0;
 
     const settings = payload && payload.settings ? normalizeSettings(payload.settings) : await getSettings();
     const durationMins = settings.sessionDuration;
 
-    const storedEnd = (payload && payload.sessionEndAt) || st.sessionEndAt;
     const storedStart = (payload && payload.startedAt) || st.startedAt;
-    if (storedEnd && storedEnd > Date.now()) {
+    const storedEnd = (payload && payload.sessionEndAt) || st.sessionEndAt;
+    if (alreadyPausedInState) {
+      sessionStartedAt = storedStart || Date.now();
+      sessionEndAt = null;
+      pausedRemainingMs = (payload && payload.pausedRemainingMs) || st.pausedRemainingMs || (durationMins * 60 * 1000);
+    } else if (storedEnd && storedEnd > Date.now()) {
       sessionStartedAt = storedStart || Date.now();
       sessionEndAt = storedEnd;
+      pausedRemainingMs = null;
     } else if (storedEnd && storedEnd <= Date.now()) {
       await requestStop(`Session timer finished (${durationMins}m complete)`);
       return;
     } else {
       sessionStartedAt = Date.now();
       sessionEndAt = sessionStartedAt + durationMins * 60 * 1000;
+      pausedRemainingMs = null;
     }
 
-    // Reset HUD session counters when starting a fresh session
-    sessionCounts.reels = 0;
-    sessionCounts.liked = 0;
-    sessionCounts.saved = 0;
-    sessionCounts.followed = 0;
-    sessionCounts.commented = 0;
+    // Sync counters with stored session stats (0 on brand-new session, preserved across reloads/pauses)
+    const savedStats = await getStoredStats();
+    if (savedStats && sessionStartedAt && savedStats.sessionStart === sessionStartedAt) {
+      reelCount = savedStats.reelsWatched || 0;
+      sessionCounts.reels = savedStats.reelsWatched || 0;
+      sessionCounts.liked = savedStats.liked || 0;
+      sessionCounts.saved = savedStats.saved || 0;
+      sessionCounts.followed = savedStats.followed || 0;
+      sessionCounts.commented = savedStats.commented || 0;
+    } else {
+      reelCount = 0;
+      sessionCounts.reels = 0;
+      sessionCounts.liked = 0;
+      sessionCounts.saved = 0;
+      sessionCounts.followed = 0;
+      sessionCounts.commented = 0;
+    }
 
     reelsSinceLike = 0;
     nextLikeGap = rollGap(settings.likeMinGap, settings.likeMaxGap, 3, 8);
@@ -1642,7 +1827,17 @@
     nextCommentGap = rollGap(settings.commentMinGap, settings.commentMaxGap, 10, 30);
 
     ensureHud();
+    updateHudCounts();
     updateHudTimer();
+
+    if (isPaused) {
+      deactivateKeepAlive();
+      hudSetStatus('Paused — Stay on this reel', 'paused');
+      hudLog('info', `Paused at #${reelCount}`);
+      return;
+    }
+
+    activateKeepAlive();
     hudSetStatus(`Running (${durationMins}m session)`, 'running');
     hudLog('info', `Started (${durationMins}m) — L:${Math.round(settings.likeProbability * 100)}% S:${Math.round(settings.saveProbability * 100)}% F:${Math.round(settings.followProbability * 100)}% C:${Math.round(settings.commentProbability * 100)}%`);
     sendLog(
@@ -1652,6 +1847,70 @@
 
     if (loopTimeout) clearTimeout(loopTimeout);
     loopTimeout = setTimeout(() => processReel(myToken), 700);
+  }
+
+  function pauseSession(payload) {
+    if (!isRunning) return;
+    if (isPaused) return;
+    isPaused = true;
+    runToken++;
+    if (loopTimeout) {
+      clearTimeout(loopTimeout);
+      loopTimeout = null;
+    }
+    if (activeSleepResolve) {
+      const fn = activeSleepResolve;
+      activeSleepResolve = null;
+      fn();
+    }
+    pausedRemainingMs = (payload && payload.pausedRemainingMs) || Math.max(0, (sessionEndAt || Date.now()) - Date.now());
+    sessionEndAt = null;
+    deactivateKeepAlive();
+    pauseAllVideos(false);
+    hudSetStatus('Paused — Stay on this reel', 'paused');
+    hudLog('info', `Paused at #${reelCount} — press Resume to continue`);
+    updateHudTimer();
+  }
+
+  async function resumeSession(payload) {
+    const st = await getState();
+    const allowed = await isAuthorizedTab(payload && payload.activeTabId ? payload : st);
+    if (!allowed) return;
+
+    if (!isRunning) {
+      await start({ ...st, ...(payload || {}), isPaused: false });
+      return;
+    }
+    if (!isPaused) return;
+
+    releasePauseLock();
+    isPaused = false;
+    runToken++;
+    const myToken = runToken;
+
+    const newEndAt = (payload && payload.sessionEndAt) || st.sessionEndAt || (Date.now() + (pausedRemainingMs || 60000));
+    sessionEndAt = newEndAt;
+    pausedRemainingMs = null;
+
+    const savedStats = await getStoredStats();
+    if (savedStats && savedStats.sessionStart === sessionStartedAt) {
+      reelCount = Math.max(reelCount, savedStats.reelsWatched || 0);
+      sessionCounts.reels = Math.max(sessionCounts.reels, savedStats.reelsWatched || 0);
+      sessionCounts.liked = Math.max(sessionCounts.liked, savedStats.liked || 0);
+      sessionCounts.saved = Math.max(sessionCounts.saved, savedStats.saved || 0);
+      sessionCounts.followed = Math.max(sessionCounts.followed, savedStats.followed || 0);
+      sessionCounts.commented = Math.max(sessionCounts.commented, savedStats.commented || 0);
+    }
+
+    ensureHud();
+    updateHudCounts();
+    updateHudTimer();
+    activateKeepAlive();
+    hudSetStatus(`Resumed (from #${reelCount})`, 'running');
+    hudLog('info', `Resumed from #${reelCount}`);
+
+    if (loopTimeout) clearTimeout(loopTimeout);
+    loopTimeout = setTimeout(() => processReel(myToken), 500);
   }
 
   function clickExplicitPauseIfPlaying() {
@@ -1747,6 +2006,7 @@
   function stop() {
     isRunning = false;
     isPaused = false;
+    pausedRemainingMs = null;
     runToken++;
     if (loopTimeout) {
       clearTimeout(loopTimeout);
@@ -1757,6 +2017,7 @@
       activeSleepResolve = null;
       fn();
     }
+    deactivateKeepAlive();
     activatePauseLock();
     hudSetStatus('Stopped — Player off', 'stopped');
     hudLog('info', 'Stopped & video player paused');
@@ -1784,9 +2045,21 @@
     if (message.type === 'START') {
       start(message);
       sendResponse({ success: true, running: true });
+    } else if (message.type === 'PAUSE') {
+      pauseSession(message);
+      sendResponse({ success: true, running: true, paused: true });
+    } else if (message.type === 'RESUME') {
+      resumeSession(message);
+      sendResponse({ success: true, running: true, paused: false });
     } else if (message.type === 'STOP') {
       stop();
       sendResponse({ success: true, running: false });
+    } else if (message.type === 'KEEP_ALIVE_PING') {
+      if (isRunning && !isPaused) {
+        ensureActiveVideoPlaying();
+        if (typeof activeSleepCheck === 'function') activeSleepCheck();
+      }
+      sendResponse({ ok: true });
     } else if (message.type === 'SETTINGS_UPDATED') {
       applyLiveSettingsUpdate(message.settings);
       sendResponse({ success: true });
@@ -1807,6 +2080,10 @@
         stop();
       } else if (st.isRunning && !isRunning) {
         start(st);
+      } else if (st.isRunning && st.isPaused && !isPaused) {
+        pauseSession(st);
+      } else if (st.isRunning && !st.isPaused && isPaused) {
+        resumeSession(st);
       }
     }
   };
@@ -1831,6 +2108,7 @@
       activeSleepResolve = null;
       fn();
     }
+    deactivateKeepAlive();
     releasePauseLock();
     try { chrome.runtime.onMessage.removeListener(onMessageListener); } catch (e) {}
     try { chrome.storage.onChanged.removeListener(onStorageChangeListener); } catch (e) {}

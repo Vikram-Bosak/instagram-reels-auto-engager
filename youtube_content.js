@@ -4,7 +4,7 @@
   'use strict';
 
   const CURRENT_RUNTIME_ID = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id) ? chrome.runtime.id : 'yt-local';
-  const EXT_VERSION = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.2';
+  const EXT_VERSION = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.3';
   const prevInst = window.__ytShortsAutoEngagerInstance;
   if (prevInst && prevInst.runtimeId === CURRENT_RUNTIME_ID && prevInst.active) {
     console.log('[YouTube Shorts Auto-Engager] Already active in this tab.');
@@ -16,6 +16,8 @@
 
   let instanceDestroyed = false;
   let hudTimerInterval = null;
+  let keepAliveInterval = null;
+  let keepAliveListenersAttached = false;
   console.log(`[YouTube Shorts Auto-Engager ${EXT_VERSION}] Content script initialized.`);
 
   let isRunning = false;
@@ -26,9 +28,11 @@
   let runToken = 0;
   let loopTimeout = null;
   let activeSleepResolve = null;
+  let activeSleepCheck = null;
   let shortCount = 0;
   let sessionStartedAt = null;
   let sessionEndAt = null;
+  let pausedRemainingMs = null;
   let cachedSettings = null;
 
   // Human pacing and action gap counters
@@ -144,6 +148,15 @@
     }
   }
 
+  async function getStoredStats() {
+    try {
+      const result = await chrome.storage.local.get('ig_auto_stats');
+      return result.ig_auto_stats || null;
+    } catch (e) {
+      return null;
+    }
+  }
+
   async function sendLog(action, detail, url) {
     try {
       await chrome.runtime.sendMessage({ type: 'LOG_EVENT', action, detail, url: url || '' });
@@ -225,9 +238,12 @@
       });
 
       hudContainer.innerHTML = `
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; border-bottom:1px solid #333; padding-bottom:6px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; border-bottom:1px solid #333; padding-bottom:6px;">
           <strong style="color:#ff4b4b;">▶️ Shorts Engager ${EXT_VERSION}</strong>
-          <span id="ytHudTimer" style="font-size:11px; color:#10b981; font-weight:700;">--:--</span>
+          <div style="display:flex; align-items:center; gap:6px;">
+            <button id="ytHudPauseBtn" type="button" style="display:none; pointer-events:auto; cursor:pointer; background:#f59e0b; color:#111; border:none; border-radius:999px; padding:2px 8px; font-size:10px; font-weight:700;">⏸ Pause</button>
+            <span id="ytHudTimer" style="font-size:11px; color:#10b981; font-weight:700;">--:--</span>
+          </div>
         </div>
         <div style="font-size:11px; margin-bottom:6px; color:#bbb;" id="ytHudStatus">Status: Idle</div>
         <div style="display:grid; grid-template-columns: repeat(5, 1fr); gap:6px; text-align:center; font-size:10px; margin-bottom:6px;">
@@ -243,32 +259,64 @@
       document.body.appendChild(hudContainer);
       hudEls.status = hudContainer.querySelector('#ytHudStatus');
       hudEls.timer = hudContainer.querySelector('#ytHudTimer');
+      hudEls.pauseBtn = hudContainer.querySelector('#ytHudPauseBtn');
       hudEls.reels = hudContainer.querySelector('#ytHudReels');
       hudEls.liked = hudContainer.querySelector('#ytHudLiked');
       hudEls.saved = hudContainer.querySelector('#ytHudSaved');
       hudEls.followed = hudContainer.querySelector('#ytHudFollowed');
       hudEls.commented = hudContainer.querySelector('#ytHudCommented');
       hudEls.log = hudContainer.querySelector('#ytHudLog');
+
+      if (hudEls.pauseBtn) {
+        hudEls.pauseBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          try {
+            chrome.runtime.sendMessage({ type: 'TOGGLE_PAUSE', url: getActiveShortUrl() }).catch(() => {});
+          } catch (err) {}
+        });
+      }
+      updateHudCounts();
     } catch (e) {}
+  }
+
+  function updateHudCounts() {
+    if (hudEls.reels) hudEls.reels.textContent = sessionCounts.reels;
+    if (hudEls.liked) hudEls.liked.textContent = sessionCounts.liked;
+    if (hudEls.saved) hudEls.saved.textContent = sessionCounts.saved;
+    if (hudEls.followed) hudEls.followed.textContent = sessionCounts.followed;
+    if (hudEls.commented) hudEls.commented.textContent = sessionCounts.commented;
+    if (hudEls.pauseBtn) {
+      if (!isRunning) {
+        hudEls.pauseBtn.style.display = 'none';
+      } else {
+        hudEls.pauseBtn.style.display = 'inline-block';
+        if (isPaused) {
+          hudEls.pauseBtn.textContent = '▶ Resume';
+          hudEls.pauseBtn.style.background = '#10b981';
+          hudEls.pauseBtn.style.color = '#fff';
+        } else {
+          hudEls.pauseBtn.textContent = '⏸ Pause';
+          hudEls.pauseBtn.style.background = '#f59e0b';
+          hudEls.pauseBtn.style.color = '#111';
+        }
+      }
+    }
   }
 
   function hudSetStatus(text, tone) {
     ensureHud();
     if (hudEls.status) {
       hudEls.status.textContent = text;
-      hudEls.status.style.color = tone === 'running' ? '#10b981' : (tone === 'stopped' ? '#ef4444' : '#bbb');
+      hudEls.status.style.color = tone === 'running' ? '#10b981' : (tone === 'paused' ? '#f59e0b' : (tone === 'stopped' ? '#ef4444' : '#bbb'));
     }
+    updateHudCounts();
     console.log(`[YT Shorts Auto-Engager] Status: ${text}`);
   }
 
   function hudLog(kind, text) {
     ensureHud();
     if (hudEls.log) hudEls.log.textContent = `[${kind.toUpperCase()}] ${text}`;
-    if (hudEls.reels) hudEls.reels.textContent = sessionCounts.reels;
-    if (hudEls.liked) hudEls.liked.textContent = sessionCounts.liked;
-    if (hudEls.saved) hudEls.saved.textContent = sessionCounts.saved;
-    if (hudEls.followed) hudEls.followed.textContent = sessionCounts.followed;
-    if (hudEls.commented) hudEls.commented.textContent = sessionCounts.commented;
+    updateHudCounts();
     console.log(`[YT Shorts Auto-Engager ${kind}] ${text}`);
   }
 
@@ -277,16 +325,36 @@
       if (typeof destroyInstance === 'function') destroyInstance();
       return;
     }
-    if (!isRunning || !sessionEndAt) {
+    if (!isRunning) {
+      if (hudEls.timer) {
+        hudEls.timer.textContent = '--:--';
+        hudEls.timer.style.color = '#10b981';
+      }
+      return;
+    }
+    if (isPaused) {
+      const rem = Math.max(0, Math.floor((pausedRemainingMs || 0) / 1000));
+      const mins = String(Math.floor(rem / 60)).padStart(2, '0');
+      const secs = String(rem % 60).padStart(2, '0');
+      if (hudEls.timer) {
+        hudEls.timer.textContent = `${mins}:${secs}`;
+        hudEls.timer.style.color = '#f59e0b';
+      }
+      return;
+    }
+    if (!sessionEndAt) {
       if (hudEls.timer) hudEls.timer.textContent = '--:--';
       return;
     }
     const remaining = Math.max(0, Math.floor((sessionEndAt - Date.now()) / 1000));
     const mins = String(Math.floor(remaining / 60)).padStart(2, '0');
     const secs = String(remaining % 60).padStart(2, '0');
-    if (hudEls.timer) hudEls.timer.textContent = `${mins}:${secs}`;
+    if (hudEls.timer) {
+      hudEls.timer.textContent = `${mins}:${secs}`;
+      hudEls.timer.style.color = '#10b981';
+    }
 
-    if (remaining <= 0 && isRunning) {
+    if (remaining <= 0 && isRunning && !isPaused) {
       const minsDone = cachedSettings ? cachedSettings.sessionDuration : 15;
       requestStop(`Session timer finished (${minsDone}m complete)`);
     }
@@ -301,20 +369,33 @@
 
   function waitWithToken(ms, token) {
     return new Promise(resolve => {
-      if (!isRunning || token !== runToken) {
+      if (!isRunning || isPaused || token !== runToken) {
         resolve(false);
         return;
       }
+      const deadline = Date.now() + Math.max(0, ms);
+      let done = false;
       const finish = (ok) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
         if (activeSleepResolve === onCancel) activeSleepResolve = null;
+        if (activeSleepCheck === checkDeadline) activeSleepCheck = null;
         resolve(ok);
       };
-      const timer = setTimeout(() => finish(isRunning && token === runToken), ms);
-      const onCancel = () => {
-        clearTimeout(timer);
-        finish(false);
+      const checkDeadline = () => {
+        if (!isRunning || isPaused || token !== runToken) {
+          finish(false);
+          return;
+        }
+        if (Date.now() >= deadline) {
+          finish(true);
+        }
       };
+      const timer = setTimeout(() => finish(isRunning && !isPaused && token === runToken), ms);
+      const onCancel = () => finish(false);
       activeSleepResolve = onCancel;
+      activeSleepCheck = checkDeadline;
     });
   }
 
@@ -1139,8 +1220,8 @@
       cancelable: true,
       composed: true
     }));
-    await waitWithToken(800, token);
-    return true;
+    const movedByWheel = await waitUntilAdvanced(1200);
+    return didAdvance() || movedByWheel;
   }
 
   // --- HELPER: RESOLVE GAP ---
@@ -1171,7 +1252,7 @@
     const settings = await getSettings();
     let container = getActiveShortContainer();
     let video = findVisibleVideo(container);
-    for (let i = 0; i < 6 && !video && isAlive(token); i++) {
+    for (let i = 0; i < 8 && !video && isAlive(token); i++) {
       await waitWithToken(300, token);
       container = getActiveShortContainer();
       video = findVisibleVideo(container);
@@ -1179,10 +1260,20 @@
     if (!isAlive(token)) return false;
 
     if (!video) {
-      await advanceShort(token);
+      const preSkipUrl = getActiveShortUrl();
+      const moved = await advanceShort(token);
+      if (moved) {
+        shortCount++;
+        sessionCounts.reels++;
+        updateHudCounts();
+        await sendAction('reel', `Skipped empty Short #${shortCount}`, preSkipUrl);
+        hudLog('reel', `Skipped empty Short #${shortCount}`);
+      }
       if (isAlive(token)) loopTimeout = setTimeout(() => processShort(token), 400);
       return false;
     }
+
+    ensureActiveVideoPlaying();
 
     for (let i = 0; i < 4 && (!Number.isFinite(video.duration) || video.duration <= 0) && isAlive(token); i++) {
       await waitWithToken(250, token);
@@ -1202,11 +1293,13 @@
         await sendLog('info', `Skipped Short (blacklist keyword: "${hit}")`, initialShortUrl);
         await waitWithToken(randomDelay(1400, 2500), token);
         if (!isAlive(token)) return false;
-        await advanceShort(token);
-        if (!isAlive(token)) return false;
+        const moved = await advanceShort(token);
+        if (!moved && !isAlive(token)) return false;
         shortCount++;
         sessionCounts.reels++;
+        updateHudCounts();
         await sendAction('reel', `Skipped Short #${shortCount}`, initialShortUrl);
+        hudLog('reel', `Skipped Short #${shortCount}`);
         if (isAlive(token)) loopTimeout = setTimeout(() => processShort(token), 400);
         return true;
       }
@@ -1451,12 +1544,13 @@
 
     const watchedUrl = getActiveShortUrl() || initialShortUrl;
 
-    // 9. Advance to next Short
-    await advanceShort(token);
-    if (!isAlive(token)) return false;
+    // 9. Advance to next Short and immediately sync watch count
+    const moved = await advanceShort(token);
+    if (!moved && !isAlive(token)) return false;
 
     shortCount++;
     sessionCounts.reels++;
+    updateHudCounts();
     await sendAction('reel', `Watched Short #${shortCount} (${Math.round(targetPct)}%)`, watchedUrl);
     hudLog('reel', `Watched Short #${shortCount}`);
 
@@ -1464,6 +1558,72 @@
       loopTimeout = setTimeout(() => processShort(token), 400);
     }
     return true;
+  }
+
+  // --- BACKGROUND TAB PLAYBACK KEEP-ALIVE ---
+  function ensureActiveVideoPlaying() {
+    if (!isRunning || isPaused || pauseLockActive || instanceDestroyed) return;
+    try {
+      const v = findVisibleVideo();
+      if (v && v.paused && !v.ended) {
+        const p = v.play();
+        if (p && typeof p.catch === 'function') {
+          p.catch((err) => {
+            if (err && err.name === 'NotAllowedError' && !v.muted) {
+              try {
+                v.muted = true;
+                v.play().catch(() => {});
+              } catch (e2) {}
+            }
+          });
+        }
+      }
+    } catch (e) {}
+  }
+
+  function onVideoPausedWhileRunning(e) {
+    if (!isRunning || isPaused || pauseLockActive || instanceDestroyed) return;
+    const t = e && e.target;
+    if (!t || t.tagName !== 'VIDEO') return;
+    setTimeout(ensureActiveVideoPlaying, 40);
+    setTimeout(ensureActiveVideoPlaying, 250);
+  }
+
+  function onVisibilityOrBlurKeepAlive() {
+    if (!isRunning || isPaused || pauseLockActive || instanceDestroyed) return;
+    setTimeout(ensureActiveVideoPlaying, 50);
+    setTimeout(ensureActiveVideoPlaying, 250);
+    setTimeout(ensureActiveVideoPlaying, 800);
+  }
+
+  function activateKeepAlive() {
+    if (!keepAliveListenersAttached) {
+      keepAliveListenersAttached = true;
+      document.addEventListener('pause', onVideoPausedWhileRunning, true);
+      document.addEventListener('visibilitychange', onVisibilityOrBlurKeepAlive, true);
+      window.addEventListener('blur', onVisibilityOrBlurKeepAlive, true);
+    }
+    if (!keepAliveInterval) {
+      keepAliveInterval = setInterval(() => {
+        if (!isRunning || isPaused || instanceDestroyed) return;
+        ensureActiveVideoPlaying();
+        if (typeof activeSleepCheck === 'function') activeSleepCheck();
+      }, 900);
+    }
+    ensureActiveVideoPlaying();
+  }
+
+  function deactivateKeepAlive() {
+    if (keepAliveInterval) {
+      clearInterval(keepAliveInterval);
+      keepAliveInterval = null;
+    }
+    if (keepAliveListenersAttached) {
+      keepAliveListenersAttached = false;
+      document.removeEventListener('pause', onVideoPausedWhileRunning, true);
+      document.removeEventListener('visibilitychange', onVisibilityOrBlurKeepAlive, true);
+      window.removeEventListener('blur', onVisibilityOrBlurKeepAlive, true);
+    }
   }
 
   // --- PERSISTENT PAUSE LOCK ON STOP ---
@@ -1542,42 +1702,60 @@
     } catch (e) {}
   }
 
-  // --- START & STOP HANDLERS ---
+  // --- START, PAUSE, RESUME & STOP HANDLERS ---
   async function start(payload) {
-    if (isRunning) return;
+    if (isRunning && !isPaused) return;
     const st = await getState();
     const allowed = await isAuthorizedTab(payload && payload.activeTabId ? payload : st);
     if (!allowed) return;
 
+    const alreadyPausedInState = !!(payload && payload.isPaused) || (!!st.isPaused && !(payload && payload.type === 'START'));
+
     releasePauseLock();
     isRunning = true;
-    isPaused = false;
+    isPaused = alreadyPausedInState;
     runToken++;
     const myToken = runToken;
-    shortCount = 0;
 
     const settings = payload && payload.settings ? normalizeSettings(payload.settings) : await getSettings();
     const durationMins = settings.sessionDuration;
 
-    const storedEnd = (payload && payload.sessionEndAt) || st.sessionEndAt;
     const storedStart = (payload && payload.startedAt) || st.startedAt;
-    if (storedEnd && storedEnd > Date.now()) {
+    const storedEnd = (payload && payload.sessionEndAt) || st.sessionEndAt;
+    if (alreadyPausedInState) {
+      sessionStartedAt = storedStart || Date.now();
+      sessionEndAt = null;
+      pausedRemainingMs = (payload && payload.pausedRemainingMs) || st.pausedRemainingMs || (durationMins * 60 * 1000);
+    } else if (storedEnd && storedEnd > Date.now()) {
       sessionStartedAt = storedStart || Date.now();
       sessionEndAt = storedEnd;
+      pausedRemainingMs = null;
     } else if (storedEnd && storedEnd <= Date.now()) {
       await requestStop(`Session timer finished (${durationMins}m complete)`);
       return;
     } else {
       sessionStartedAt = Date.now();
       sessionEndAt = sessionStartedAt + durationMins * 60 * 1000;
+      pausedRemainingMs = null;
     }
 
-    // Reset HUD session counters when starting a fresh session
-    sessionCounts.reels = 0;
-    sessionCounts.liked = 0;
-    sessionCounts.saved = 0;
-    sessionCounts.followed = 0;
-    sessionCounts.commented = 0;
+    // Sync counters with stored session stats (0 on fresh session, preserved across reloads/pauses)
+    const savedStats = await getStoredStats();
+    if (savedStats && sessionStartedAt && savedStats.sessionStart === sessionStartedAt) {
+      shortCount = savedStats.reelsWatched || 0;
+      sessionCounts.reels = savedStats.reelsWatched || 0;
+      sessionCounts.liked = savedStats.liked || 0;
+      sessionCounts.saved = savedStats.saved || 0;
+      sessionCounts.followed = savedStats.followed || 0;
+      sessionCounts.commented = savedStats.commented || 0;
+    } else {
+      shortCount = 0;
+      sessionCounts.reels = 0;
+      sessionCounts.liked = 0;
+      sessionCounts.saved = 0;
+      sessionCounts.followed = 0;
+      sessionCounts.commented = 0;
+    }
 
     shortsSinceLike = 0;
     nextLikeGap = rollGap(settings.likeMinGap, settings.likeMaxGap, 3, 8);
@@ -1589,7 +1767,19 @@
     nextCommentGap = rollGap(settings.commentMinGap, settings.commentMaxGap, 10, 30);
 
     ensureHud();
+    updateHudCounts();
     updateHudTimer();
+
+    if (isPaused) {
+      deactivateKeepAlive();
+      if (isOnShortsPage()) {
+        hudSetStatus('Paused — Stay on this Short', 'paused');
+        hudLog('info', `Paused at #${shortCount}`);
+      }
+      return;
+    }
+
+    activateKeepAlive();
     if (isOnShortsPage()) {
       hudSetStatus(`Running (${durationMins}m session)`, 'running');
       hudLog('info', `YT Shorts active (${durationMins}m)`);
@@ -1604,9 +1794,9 @@
     loopTimeout = setTimeout(() => processShort(myToken), 700);
   }
 
-  function stop() {
-    isRunning = false;
-    isPaused = false;
+  function pauseSession(payload) {
+    if (!isRunning || isPaused) return;
+    isPaused = true;
     runToken++;
     if (loopTimeout) {
       clearTimeout(loopTimeout);
@@ -1617,6 +1807,75 @@
       activeSleepResolve = null;
       fn();
     }
+    pausedRemainingMs = (payload && payload.pausedRemainingMs) || Math.max(0, (sessionEndAt || Date.now()) - Date.now());
+    sessionEndAt = null;
+    deactivateKeepAlive();
+    pauseAllVideos(false);
+    if (isOnShortsPage()) {
+      hudSetStatus('Paused — Stay on this Short', 'paused');
+      hudLog('info', `Paused at #${shortCount} — press Resume to continue`);
+    }
+    updateHudTimer();
+  }
+
+  async function resumeSession(payload) {
+    const st = await getState();
+    const allowed = await isAuthorizedTab(payload && payload.activeTabId ? payload : st);
+    if (!allowed) return;
+
+    if (!isRunning) {
+      await start({ ...st, ...(payload || {}), isPaused: false });
+      return;
+    }
+    if (!isPaused) return;
+
+    releasePauseLock();
+    isPaused = false;
+    runToken++;
+    const myToken = runToken;
+
+    const newEndAt = (payload && payload.sessionEndAt) || st.sessionEndAt || (Date.now() + (pausedRemainingMs || 60000));
+    sessionEndAt = newEndAt;
+    pausedRemainingMs = null;
+
+    const savedStats = await getStoredStats();
+    if (savedStats && savedStats.sessionStart === sessionStartedAt) {
+      shortCount = Math.max(shortCount, savedStats.reelsWatched || 0);
+      sessionCounts.reels = Math.max(sessionCounts.reels, savedStats.reelsWatched || 0);
+      sessionCounts.liked = Math.max(sessionCounts.liked, savedStats.liked || 0);
+      sessionCounts.saved = Math.max(sessionCounts.saved, savedStats.saved || 0);
+      sessionCounts.followed = Math.max(sessionCounts.followed, savedStats.followed || 0);
+      sessionCounts.commented = Math.max(sessionCounts.commented, savedStats.commented || 0);
+    }
+
+    ensureHud();
+    updateHudCounts();
+    updateHudTimer();
+    activateKeepAlive();
+    if (isOnShortsPage()) {
+      hudSetStatus(`Resumed (from #${shortCount})`, 'running');
+      hudLog('info', `Resumed from #${shortCount}`);
+    }
+
+    if (loopTimeout) clearTimeout(loopTimeout);
+    loopTimeout = setTimeout(() => processShort(myToken), 500);
+  }
+
+  function stop() {
+    isRunning = false;
+    isPaused = false;
+    pausedRemainingMs = null;
+    runToken++;
+    if (loopTimeout) {
+      clearTimeout(loopTimeout);
+      loopTimeout = null;
+    }
+    if (activeSleepResolve) {
+      const fn = activeSleepResolve;
+      activeSleepResolve = null;
+      fn();
+    }
+    deactivateKeepAlive();
     if (isOnShortsPage()) {
       activatePauseLock();
       hudSetStatus('Stopped — Player off', 'stopped');
@@ -1645,9 +1904,21 @@
     if (message.type === 'START') {
       start(message);
       sendResponse({ success: true, running: true });
+    } else if (message.type === 'PAUSE') {
+      pauseSession(message);
+      sendResponse({ success: true, running: true, paused: true });
+    } else if (message.type === 'RESUME') {
+      resumeSession(message);
+      sendResponse({ success: true, running: true, paused: false });
     } else if (message.type === 'STOP') {
       stop();
       sendResponse({ success: true, running: false });
+    } else if (message.type === 'KEEP_ALIVE_PING') {
+      if (isRunning && !isPaused) {
+        ensureActiveVideoPlaying();
+        if (typeof activeSleepCheck === 'function') activeSleepCheck();
+      }
+      sendResponse({ ok: true });
     } else if (message.type === 'SETTINGS_UPDATED') {
       applyLiveSettingsUpdate(message.settings);
       sendResponse({ success: true });
@@ -1667,6 +1938,10 @@
         stop();
       } else if (st.isRunning && !isRunning) {
         start(st);
+      } else if (st.isRunning && st.isPaused && !isPaused) {
+        pauseSession(st);
+      } else if (st.isRunning && !st.isPaused && isPaused) {
+        resumeSession(st);
       }
     }
   };
@@ -1696,6 +1971,7 @@
       activeSleepResolve = null;
       fn();
     }
+    deactivateKeepAlive();
     releasePauseLock();
     try { chrome.runtime.onMessage.removeListener(onMessageListener); } catch (e) {}
     try { chrome.storage.onChanged.removeListener(onStorageChangeListener); } catch (e) {}

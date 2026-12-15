@@ -4,7 +4,21 @@ Every release is tagged in Git so you can easily inspect changes or restore/reve
 
 ---
 
-## v3.2 (Current)
+## v3.3 (Current)
+- **Accurate Watch Count & Zero Lost Increments**:
+  - Wrapped `updateStats` and session stats resets in a promise mutex (`withStatsLock`) in `background.js` so concurrent `ACTION_TAKEN` updates never drop a reel/like/save/follow/comment count.
+  - Updated `advanceReel` (`content.js`) and `advanceShort` (`youtube_content.js`) to avoid firing competing fallback scrolls in Method 3 and return whether advancement succeeded (`moved`).
+  - Synced `reelCount` / `shortCount` and `hudReels` immediately upon swiping (including skipped/empty slots and across Pause/Resume or page reloads via `ig_auto_stats` sync) so the watch count stays accurate at every reel (`#8 -> #9 -> #10 ...`).
+- **Background Tab Auto-Play Keep-Alive**:
+  - Added `setTabKeepAlive(tabId, enabled)` (`world: 'MAIN'`) in `background.js` plus `KEEP_ALIVE_PING` every 2s so switching to another browser tab keeps the active Reel/Short playing and prevents `visibilitychange`/`blur` auto-pausing or background timer stalls while running.
+  - Added capture-phase media watchdog (`activateKeepAlive`) in `content.js` and `youtube_content.js` to resume video playback and check `waitWithToken` deadlines automatically if throttled in a background tab.
+- **Pause / Resume System on Specific Reel**:
+  - Added `⏸️ Pause` / `▶️ Resume` controls in the Side Panel (`panel.html`, `panel.css`, `panel.js`) and inside the in-page floating HUD (`#hudPauseBtn` / `#ytHudPauseBtn`) backed by `TOGGLE_PAUSE` in `background.js`.
+  - Pausing freezes the countdown timer (`pausedRemainingMs`), pauses playback without locking manual controls, keeps you on that exact reel/Short, and preserves all stats/logs/gaps so `Resume` continues counting seamlessly from where you left off.
+
+---
+
+## v3.2 (Tag `v3.2` — `b46c6d6`)
 - **Version Tracking System**:
   - Updated extension manifest to `version: "3.2.0"` (`version_name: "v3.2"`).
   - Added visible `v3.2` badge in Side Panel header (`panel.html`), in-page HUD headers (`content.js`, `youtube_content.js`), Session Start log (`background.js`), and Copy All export header (`panel.js`).

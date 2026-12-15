@@ -1,7 +1,7 @@
 // Background Service Worker for Instagram Reels & YouTube Shorts Auto-Engager
 // Handles state management, session timer auto-stop, safety limits, stats, and side-panel integration.
 
-const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.2';
+const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.3';
 
 const STORAGE_KEYS = {
   SETTINGS: 'ig_auto_settings',
@@ -103,8 +103,10 @@ const DAILY_KEY_FOR = { reel: 'reels', like: 'likes', save: 'saves', follow: 'fo
 
 let state = {
   isRunning: false,
+  isPaused: false,
   startedAt: null,
-  sessionEndAt: null
+  sessionEndAt: null,
+  pausedRemainingMs: null
 };
 
 // Side Panel Configuration
@@ -145,11 +147,13 @@ async function initializeStorage() {
 
   const storedState = await chrome.storage.local.get(STORAGE_KEYS.STATE);
   if (!storedState[STORAGE_KEYS.STATE]) {
-    await chrome.storage.local.set({ [STORAGE_KEYS.STATE]: { isRunning: false } });
+    await chrome.storage.local.set({ [STORAGE_KEYS.STATE]: { isRunning: false, isPaused: false } });
   } else {
     state.isRunning = storedState[STORAGE_KEYS.STATE].isRunning || false;
+    state.isPaused = storedState[STORAGE_KEYS.STATE].isPaused || false;
     state.startedAt = storedState[STORAGE_KEYS.STATE].startedAt || null;
     state.sessionEndAt = storedState[STORAGE_KEYS.STATE].sessionEndAt || null;
+    state.pausedRemainingMs = storedState[STORAGE_KEYS.STATE].pausedRemainingMs || null;
   }
 }
 
@@ -217,6 +221,13 @@ let limitLock = Promise.resolve();
 function withLimitLock(fn) {
   const next = limitLock.then(fn, fn);
   limitLock = next.catch(() => {});
+  return next;
+}
+
+let statsLock = Promise.resolve();
+function withStatsLock(fn) {
+  const next = statsLock.then(fn, fn);
+  statsLock = next.catch(() => {});
   return next;
 }
 
@@ -339,38 +350,96 @@ function releaseAction(actionType) {
   });
 }
 
-async function updateStats(actionType) {
-  const res = await chrome.storage.local.get(STORAGE_KEYS.STATS);
-  const stats = { ...DEFAULT_STATS, ...(res[STORAGE_KEYS.STATS] || {}) };
-  if (actionType === 'reel') stats.reelsWatched = (stats.reelsWatched || 0) + 1;
-  else if (actionType === 'like') stats.liked = (stats.liked || 0) + 1;
-  else if (actionType === 'save') stats.saved = (stats.saved || 0) + 1;
-  else if (actionType === 'follow') stats.followed = (stats.followed || 0) + 1;
-  else if (actionType === 'comment') stats.commented = (stats.commented || 0) + 1;
-  await chrome.storage.local.set({ [STORAGE_KEYS.STATS]: stats });
-  return stats;
+function updateStats(actionType) {
+  return withStatsLock(async () => {
+    const res = await chrome.storage.local.get(STORAGE_KEYS.STATS);
+    const stats = { ...DEFAULT_STATS, ...(res[STORAGE_KEYS.STATS] || {}) };
+    if (actionType === 'reel') stats.reelsWatched = (stats.reelsWatched || 0) + 1;
+    else if (actionType === 'like') stats.liked = (stats.liked || 0) + 1;
+    else if (actionType === 'save') stats.saved = (stats.saved || 0) + 1;
+    else if (actionType === 'follow') stats.followed = (stats.followed || 0) + 1;
+    else if (actionType === 'comment') stats.commented = (stats.commented || 0) + 1;
+    await chrome.storage.local.set({ [STORAGE_KEYS.STATS]: stats });
+    return stats;
+  });
 }
 
 const IG_TAB_URLS = ['https://*.instagram.com/*', 'https://instagram.com/*'];
 const YT_TAB_URLS = ['https://*.youtube.com/*', 'https://youtube.com/*'];
 const ALL_TARGET_URLS = [...IG_TAB_URLS, ...YT_TAB_URLS];
 
-async function broadcastState() {
+async function setTabKeepAlive(tabId, enabled) {
+  if (!tabId || !chrome.scripting || !chrome.scripting.executeScript) return;
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      world: 'MAIN',
+      func: (enable) => {
+        window.__autoEngagerKeepAlive = !!enable;
+        if (!window.__autoEngagerKeepAliveInstalled) {
+          window.__autoEngagerKeepAliveInstalled = true;
+          try {
+            const docProto = Document.prototype;
+            const origHiddenDesc = Object.getOwnPropertyDescriptor(docProto, 'hidden');
+            const origVisDesc = Object.getOwnPropertyDescriptor(docProto, 'visibilityState');
+            if (origHiddenDesc && origHiddenDesc.get && origHiddenDesc.configurable) {
+              Object.defineProperty(document, 'hidden', {
+                configurable: true,
+                get() {
+                  if (window.__autoEngagerKeepAlive) return false;
+                  return origHiddenDesc.get.call(document);
+                }
+              });
+            }
+            if (origVisDesc && origVisDesc.get && origVisDesc.configurable) {
+              Object.defineProperty(document, 'visibilityState', {
+                configurable: true,
+                get() {
+                  if (window.__autoEngagerKeepAlive) return 'visible';
+                  return origVisDesc.get.call(document);
+                }
+              });
+            }
+            const blockWhenActive = (e) => {
+              if (window.__autoEngagerKeepAlive) {
+                e.stopImmediatePropagation();
+              }
+            };
+            document.addEventListener('visibilitychange', blockWhenActive, true);
+            document.addEventListener('webkitvisibilitychange', blockWhenActive, true);
+            window.addEventListener('blur', blockWhenActive, true);
+          } catch (err) {}
+        }
+      },
+      args: [!!enabled]
+    });
+  } catch (e) {}
+}
+
+async function broadcastState(overrideType = null) {
   const stored = await chrome.storage.local.get([STORAGE_KEYS.STATE, STORAGE_KEYS.SETTINGS]);
   const stateObj = stored[STORAGE_KEYS.STATE] || {};
   const isRunning = stateObj.isRunning || false;
+  const isPaused = stateObj.isPaused || false;
   const activeTabId = stateObj.activeTabId || null;
   const settings = { ...DEFAULT_SETTINGS, ...(stored[STORAGE_KEYS.SETTINGS] || {}) };
 
   const tabs = await chrome.tabs.query({ url: ALL_TARGET_URLS });
   for (const tab of tabs) {
     const shouldRunHere = isRunning && (!activeTabId || tab.id === activeTabId);
+    let msgType = 'STOP';
+    if (shouldRunHere) {
+      msgType = overrideType || (isPaused ? 'PAUSE' : 'START');
+    }
+    setTabKeepAlive(tab.id, shouldRunHere && !isPaused);
     chrome.tabs.sendMessage(tab.id, {
-      type: shouldRunHere ? 'START' : 'STOP',
+      type: msgType,
       isRunning: shouldRunHere,
+      isPaused: shouldRunHere ? isPaused : false,
       activeTabId,
       startedAt: stateObj.startedAt || null,
       sessionEndAt: stateObj.sessionEndAt || null,
+      pausedRemainingMs: stateObj.pausedRemainingMs || null,
       settings
     }).catch(() => {});
   }
@@ -401,27 +470,36 @@ async function broadcastSettings(settings) {
   }
 }
 
-// Session Timer Watchdog: Checks every 2 seconds if session duration expired
+// Session Timer Watchdog & Background Tab Keep-Alive: Checks every 2 seconds
 async function checkSessionExpiry() {
   const storedState = await chrome.storage.local.get(STORAGE_KEYS.STATE);
   const currState = storedState[STORAGE_KEYS.STATE] || {};
-  if (currState.isRunning && currState.sessionEndAt) {
-    if (Date.now() >= currState.sessionEndAt) {
+  if (currState.isRunning && !currState.isPaused) {
+    if (currState.sessionEndAt && Date.now() >= currState.sessionEndAt) {
       console.log('Session duration reached. Auto-stopping automation.');
       await chrome.storage.local.set({
         [STORAGE_KEYS.STATE]: {
           isRunning: false,
+          isPaused: false,
           startedAt: null,
           sessionEndAt: null,
+          pausedRemainingMs: null,
           reason: 'session-complete'
         }
       });
       state.isRunning = false;
+      state.isPaused = false;
       state.startedAt = null;
       state.sessionEndAt = null;
+      state.pausedRemainingMs = null;
       chrome.alarms.clear('sessionExpiry').catch(() => {});
       await appendLog('info', 'Session timer complete — auto-stopped.');
       await broadcastState();
+      return;
+    }
+    if (currState.activeTabId) {
+      setTabKeepAlive(currState.activeTabId, true);
+      chrome.tabs.sendMessage(currState.activeTabId, { type: 'KEEP_ALIVE_PING' }).catch(() => {});
     }
   }
 }
@@ -481,13 +559,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const daily = await getDailyQuotas();
 
         let remainingSeconds = 0;
-        if (currentStateObj.isRunning && currentStateObj.sessionEndAt) {
-          remainingSeconds = Math.max(0, Math.floor((currentStateObj.sessionEndAt - Date.now()) / 1000));
+        if (currentStateObj.isRunning) {
+          if (currentStateObj.isPaused) {
+            remainingSeconds = Math.max(0, Math.floor((currentStateObj.pausedRemainingMs || 0) / 1000));
+          } else if (currentStateObj.sessionEndAt) {
+            remainingSeconds = Math.max(0, Math.floor((currentStateObj.sessionEndAt - Date.now()) / 1000));
+          }
         }
 
         sendResponse({
           version: EXT_VERSION,
           isRunning: currentStateObj.isRunning || false,
+          isPaused: currentStateObj.isPaused || false,
+          pausedRemainingMs: currentStateObj.pausedRemainingMs || null,
           startedAt: currentStateObj.startedAt || null,
           sessionEndAt: currentStateObj.sessionEndAt || null,
           remainingSeconds,
@@ -514,6 +598,65 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       else if (message.type === 'GET_TIER') {
         sendResponse({ tier: 'pro', freeSessionMaxMinutes: 0 });
       }
+      else if (message.type === 'TOGGLE_PAUSE') {
+        const storedState = await chrome.storage.local.get([STORAGE_KEYS.STATE, STORAGE_KEYS.STATS]);
+        const currState = storedState[STORAGE_KEYS.STATE] || {};
+        if (!currState.isRunning) {
+          sendResponse({ isRunning: false, isPaused: false, error: 'No active session to pause' });
+          return;
+        }
+        const currStats = { ...DEFAULT_STATS, ...(storedState[STORAGE_KEYS.STATS] || {}) };
+        const willPause = !currState.isPaused;
+        const activeTabId = currState.activeTabId || await pickTargetTabId();
+
+        if (willPause) {
+          const remainingMs = Math.max(1000, (currState.sessionEndAt || Date.now()) - Date.now());
+          state.isRunning = true;
+          state.isPaused = true;
+          state.sessionEndAt = null;
+          state.pausedRemainingMs = remainingMs;
+          chrome.alarms.clear('sessionExpiry').catch(() => {});
+
+          await chrome.storage.local.set({
+            [STORAGE_KEYS.STATE]: {
+              ...currState,
+              isRunning: true,
+              isPaused: true,
+              activeTabId,
+              sessionEndAt: null,
+              pausedRemainingMs: remainingMs,
+              reason: 'paused'
+            }
+          });
+          await appendLog('info', `Paused at #${currStats.reelsWatched || 0} (${Math.ceil(remainingMs / 1000)}s left)`, message.url || '');
+          await broadcastState('PAUSE');
+          sendResponse({ isRunning: true, isPaused: true, pausedRemainingMs: remainingMs });
+        } else {
+          const remainingMs = Math.max(1000, Number(currState.pausedRemainingMs) || (Math.max(1, Number(currState.durationMins) || 15) * 60 * 1000));
+          const newEndAt = Date.now() + remainingMs;
+          state.isRunning = true;
+          state.isPaused = false;
+          state.sessionEndAt = newEndAt;
+          state.pausedRemainingMs = null;
+          chrome.alarms.create('sessionExpiry', { when: newEndAt });
+
+          await chrome.storage.local.set({
+            [STORAGE_KEYS.STATE]: {
+              ...currState,
+              isRunning: true,
+              isPaused: false,
+              activeTabId,
+              sessionEndAt: newEndAt,
+              pausedRemainingMs: null,
+              reason: null
+            }
+          });
+          await appendLog('info', `Resumed session (continuing from #${currStats.reelsWatched || 0})`, message.url || '');
+          await injectIntoOpenTabs();
+          await broadcastState('RESUME');
+          sendResponse({ isRunning: true, isPaused: false, sessionEndAt: newEndAt });
+        }
+      }
       else if (message.type === 'TOGGLE_RUN') {
         const currentState = await chrome.storage.local.get(STORAGE_KEYS.STATE);
         const willRun = !(currentState[STORAGE_KEYS.STATE] || {}).isRunning;
@@ -525,44 +668,53 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const activeTabId = willRun ? await pickTargetTabId() : null;
 
         state.isRunning = willRun;
+        state.isPaused = false;
         state.startedAt = startedAt;
         state.sessionEndAt = sessionEndAt;
+        state.pausedRemainingMs = null;
 
         if (willRun && sessionEndAt) {
           // Fresh session: reset Session Stats to 0 and clear old Action Log BEFORE updating state
           // so storage.onChanged listeners never race with log clearing.
-          await chrome.storage.local.set({
-            [STORAGE_KEYS.STATS]: { ...DEFAULT_STATS, sessionStart: startedAt },
-            [STORAGE_KEYS.LOGS]: []
+          await withStatsLock(async () => {
+            await chrome.storage.local.set({
+              [STORAGE_KEYS.STATS]: { ...DEFAULT_STATS, sessionStart: startedAt },
+              [STORAGE_KEYS.LOGS]: []
+            });
           });
           chrome.alarms.create('sessionExpiry', { when: sessionEndAt });
           await appendLog('info', `Session started (${EXT_VERSION}, ${durationMins}m)`);
         } else {
           chrome.alarms.clear('sessionExpiry').catch(() => {});
           await appendLog('info', 'Session stopped by user');
-          const stats = await chrome.storage.local.get(STORAGE_KEYS.STATS);
-          const currentStats = { ...DEFAULT_STATS, ...(stats[STORAGE_KEYS.STATS] || {}) };
-          currentStats.sessionStart = null;
-          await chrome.storage.local.set({ [STORAGE_KEYS.STATS]: currentStats });
+          await withStatsLock(async () => {
+            const stats = await chrome.storage.local.get(STORAGE_KEYS.STATS);
+            const currentStats = { ...DEFAULT_STATS, ...(stats[STORAGE_KEYS.STATS] || {}) };
+            currentStats.sessionStart = null;
+            await chrome.storage.local.set({ [STORAGE_KEYS.STATS]: currentStats });
+          });
         }
 
         await chrome.storage.local.set({
           [STORAGE_KEYS.STATE]: {
             isRunning: willRun,
+            isPaused: false,
             activeTabId,
             startedAt,
             sessionEndAt,
+            pausedRemainingMs: null,
             durationMins,
             reason: null
           }
         });
 
-        // Ensure content script is injected and ready in all open Instagram tabs
+        // Ensure content script is injected and ready in all open tabs
         await injectIntoOpenTabs();
         await broadcastState();
 
         sendResponse({
           isRunning: willRun,
+          isPaused: false,
           startedAt,
           sessionEndAt,
           durationMins
@@ -589,15 +741,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       else if (message.type === 'REQUEST_STOP' || message.type === 'ACTION_BLOCKED_DETECTED') {
         console.log('Stopping automation loop:', message.reason || 'manual/blocked');
         state.isRunning = false;
+        state.isPaused = false;
         state.startedAt = null;
         state.sessionEndAt = null;
+        state.pausedRemainingMs = null;
         chrome.alarms.clear('sessionExpiry').catch(() => {});
 
         await chrome.storage.local.set({
           [STORAGE_KEYS.STATE]: {
             isRunning: false,
+            isPaused: false,
             startedAt: null,
             sessionEndAt: null,
+            pausedRemainingMs: null,
             reason: message.reason || 'stopped'
           }
         });
