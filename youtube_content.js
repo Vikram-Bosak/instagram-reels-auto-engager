@@ -4,7 +4,7 @@
   'use strict';
 
   const CURRENT_RUNTIME_ID = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id) ? chrome.runtime.id : 'yt-local';
-  const EXT_VERSION = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.3';
+  const EXT_VERSION = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.4';
   const prevInst = window.__ytShortsAutoEngagerInstance;
   if (prevInst && prevInst.runtimeId === CURRENT_RUNTIME_ID && prevInst.active) {
     console.log('[YouTube Shorts Auto-Engager] Already active in this tab.');
@@ -18,6 +18,8 @@
   let hudTimerInterval = null;
   let keepAliveInterval = null;
   let keepAliveListenersAttached = false;
+  let keepAlivePort = null;
+  let keepAliveReconnectTimer = null;
   console.log(`[YouTube Shorts Auto-Engager ${EXT_VERSION}] Content script initialized.`);
 
   let isRunning = false;
@@ -1565,7 +1567,11 @@
     if (!isRunning || isPaused || pauseLockActive || instanceDestroyed) return;
     try {
       const v = findVisibleVideo();
-      if (v && v.paused && !v.ended) {
+      if (!v) return;
+      if (Number.isFinite(v.playbackRate) && v.playbackRate !== 1) {
+        v.playbackRate = 1;
+      }
+      if (v.paused && !v.ended) {
         const p = v.play();
         if (p && typeof p.catch === 'function') {
           p.catch((err) => {
@@ -1579,6 +1585,49 @@
         }
       }
     } catch (e) {}
+  }
+
+  function openKeepAlivePort() {
+    if (!isRunning || isPaused || instanceDestroyed) return;
+    if (!chrome.runtime || !chrome.runtime.id || !chrome.runtime.connect) return;
+    if (keepAlivePort) return;
+    try {
+      const port = chrome.runtime.connect({ name: 'keep-alive-port' });
+      keepAlivePort = port;
+      port.onMessage.addListener(() => {
+        if (isRunning && !isPaused && !instanceDestroyed) {
+          ensureActiveVideoPlaying();
+          if (typeof activeSleepCheck === 'function') activeSleepCheck();
+        }
+      });
+      port.onDisconnect.addListener(() => {
+        if (keepAlivePort === port) keepAlivePort = null;
+        if (keepAliveReconnectTimer) {
+          clearTimeout(keepAliveReconnectTimer);
+          keepAliveReconnectTimer = null;
+        }
+        if (isRunning && !isPaused && !instanceDestroyed) {
+          setTimeout(openKeepAlivePort, 500);
+        }
+      });
+      if (keepAliveReconnectTimer) clearTimeout(keepAliveReconnectTimer);
+      keepAliveReconnectTimer = setTimeout(() => {
+        closeKeepAlivePort();
+        if (isRunning && !isPaused && !instanceDestroyed) openKeepAlivePort();
+      }, 24000);
+    } catch (e) {}
+  }
+
+  function closeKeepAlivePort() {
+    if (keepAliveReconnectTimer) {
+      clearTimeout(keepAliveReconnectTimer);
+      keepAliveReconnectTimer = null;
+    }
+    if (keepAlivePort) {
+      const p = keepAlivePort;
+      keepAlivePort = null;
+      try { p.disconnect(); } catch (e) {}
+    }
   }
 
   function onVideoPausedWhileRunning(e) {
@@ -1600,6 +1649,8 @@
     if (!keepAliveListenersAttached) {
       keepAliveListenersAttached = true;
       document.addEventListener('pause', onVideoPausedWhileRunning, true);
+      document.addEventListener('waiting', onVideoPausedWhileRunning, true);
+      document.addEventListener('stalled', onVideoPausedWhileRunning, true);
       document.addEventListener('visibilitychange', onVisibilityOrBlurKeepAlive, true);
       window.addEventListener('blur', onVisibilityOrBlurKeepAlive, true);
     }
@@ -1610,10 +1661,12 @@
         if (typeof activeSleepCheck === 'function') activeSleepCheck();
       }, 900);
     }
+    openKeepAlivePort();
     ensureActiveVideoPlaying();
   }
 
   function deactivateKeepAlive() {
+    closeKeepAlivePort();
     if (keepAliveInterval) {
       clearInterval(keepAliveInterval);
       keepAliveInterval = null;
@@ -1621,6 +1674,8 @@
     if (keepAliveListenersAttached) {
       keepAliveListenersAttached = false;
       document.removeEventListener('pause', onVideoPausedWhileRunning, true);
+      document.removeEventListener('waiting', onVideoPausedWhileRunning, true);
+      document.removeEventListener('stalled', onVideoPausedWhileRunning, true);
       document.removeEventListener('visibilitychange', onVisibilityOrBlurKeepAlive, true);
       window.removeEventListener('blur', onVisibilityOrBlurKeepAlive, true);
     }

@@ -4,7 +4,17 @@ Every release is tagged in Git so you can easily inspect changes or restore/reve
 
 ---
 
-## v3.3 (Current)
+## v3.4 (Current)
+- **Fix: Background Tab Playback Slowdown & Stopping**:
+  - Added a persistent MV3 `chrome.runtime.connect` (`keep-alive-port`) channel between content scripts (`content.js`, `youtube_content.js`) and `background.js`, auto-reconnecting every 24s before Chrome's 30s service worker timeout, plus a 30s `keepAlivePulse` alarm backup.
+  - Upgraded `setTabKeepAlive(tabId, enabled)` (`world: 'MAIN'`) to keep `document.hasFocus()` returning `true`, suppress `focusout`/`blur`/`visibilitychange` while running, and manage an inaudible low-gain (`0.00005`) `AudioContext` oscillator (suspended immediately on Pause/Stop) to prevent Chromium background tab timer throttling and video track freeze.
+  - Enforced `playbackRate = 1` and resumed playback on `waiting` / `stalled` / `pause` events while running, and switched `advanceReel` scroll behavior in `content.js` to `'auto'` when `document.hidden` is true so `requestAnimationFrame` throttling never stalls smooth scrolling.
+- **GitHub Page & Direct Download**:
+  - Created `docs/index.html` GitHub Pages landing page with extension feature list, installation guide, version history, and direct download link (`docs/downloads/instagram-reels-auto-engager-v3.4.zip`).
+
+---
+
+## v3.3 (Tag `v3.3` — `46f06bd`)
 - **Accurate Watch Count & Zero Lost Increments**:
   - Wrapped `updateStats` and session stats resets in a promise mutex (`withStatsLock`) in `background.js` so concurrent `ACTION_TAKEN` updates never drop a reel/like/save/follow/comment count.
   - Updated `advanceReel` (`content.js`) and `advanceShort` (`youtube_content.js`) to avoid firing competing fallback scrolls in Method 3 and return whether advancement succeeded (`moved`).

@@ -1,0 +1,425 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Instagram Reels &amp; YouTube Shorts Auto-Engager — Chrome Extension (v3.4)</title>
+  <link rel="icon" type="image/png" href="./icon128.png" />
+  <style>
+    :root {
+      --bg: #0c0d11;
+      --surface: #151720;
+      --surface-alt: #1d202d;
+      --border: rgba(255, 255, 255, 0.1);
+      --text: #f3f4f6;
+      --muted: #a1a7b5;
+      --accent-ig: #f09433;
+      --accent-pink: #dc2743;
+      --accent-yt: #ff4b4b;
+      --green: #10b981;
+      --amber: #f59e0b;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background:
+        radial-gradient(900px 420px at 15% -10%, rgba(220, 39, 67, 0.18), transparent 60%),
+        radial-gradient(800px 420px at 85% 0%, rgba(240, 148, 51, 0.14), transparent 55%),
+        var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      min-height: 100vh;
+    }
+    a { color: inherit; text-decoration: none; }
+    .container { max-width: 1040px; margin: 0 auto; padding: 28px 20px 72px; }
+
+    /* Navbar */
+    .nav {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      padding: 12px 0 28px;
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-weight: 700;
+      font-size: 18px;
+    }
+    .brand img {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px 10px;
+      font-size: 12px;
+      font-weight: 700;
+      border-radius: 999px;
+      color: #f8b4d9;
+      background: rgba(220, 39, 67, 0.18);
+      border: 1px solid rgba(220, 39, 67, 0.45);
+    }
+    .nav-links { display: flex; gap: 18px; font-size: 14px; color: var(--muted); flex-wrap: wrap; }
+    .nav-links a:hover { color: var(--text); }
+
+    /* Hero */
+    .hero {
+      text-align: center;
+      padding: 54px 12px 44px;
+    }
+    .hero-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: rgba(16, 185, 129, 0.12);
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      color: #6ee7b7;
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: 18px;
+    }
+    .hero h1 {
+      font-size: clamp(2rem, 4.4vw, 3.2rem);
+      line-height: 1.15;
+      font-weight: 800;
+      margin-bottom: 16px;
+      background: linear-gradient(90deg, #fff 15%, #f8b4d9 60%, #fbbf24 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+    }
+    .hero p {
+      max-width: 680px;
+      margin: 0 auto 28px;
+      color: var(--muted);
+      font-size: 17px;
+    }
+    .cta-row {
+      display: flex;
+      justify-content: center;
+      gap: 14px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 14px 26px;
+      border-radius: 12px;
+      font-weight: 700;
+      font-size: 15px;
+      transition: transform 0.14s ease, opacity 0.2s ease, border-color 0.2s ease;
+      cursor: pointer;
+    }
+    .btn:hover { transform: translateY(-1px); opacity: 0.94; }
+    .btn-primary {
+      background: linear-gradient(45deg, var(--accent-ig), var(--accent-pink));
+      color: #fff;
+      box-shadow: 0 10px 28px rgba(220, 39, 67, 0.32);
+    }
+    .btn-secondary {
+      background: var(--surface-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    .btn-secondary:hover { border-color: rgba(255, 255, 255, 0.28); }
+    .sub-note { font-size: 13px; color: var(--muted); }
+
+    /* Stats strip */
+    .strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 12px;
+      margin: 28px 0 48px;
+    }
+    .strip-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+      text-align: center;
+    }
+    .strip-card strong { display: block; font-size: 20px; margin-bottom: 2px; }
+    .strip-card span { font-size: 13px; color: var(--muted); }
+
+    /* Sections */
+    .section { margin-top: 52px; }
+    .section-title {
+      font-size: 24px;
+      font-weight: 800;
+      margin-bottom: 8px;
+    }
+    .section-sub {
+      color: var(--muted);
+      margin-bottom: 22px;
+      font-size: 15px;
+    }
+
+    /* Feature Grid */
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 20px;
+    }
+    .card-icon {
+      font-size: 24px;
+      margin-bottom: 10px;
+      display: inline-block;
+    }
+    .card h3 { font-size: 17px; margin-bottom: 8px; }
+    .card p { font-size: 14px; color: var(--muted); }
+
+    /* Install steps */
+    .steps {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+    }
+    .step {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+    }
+    .step-num {
+      display: inline-flex;
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      align-items: center;
+      justify-content: center;
+      background: rgba(240, 148, 51, 0.18);
+      color: #fbbf24;
+      font-weight: 800;
+      font-size: 13px;
+      margin-bottom: 10px;
+    }
+    .step h4 { font-size: 15px; margin-bottom: 6px; }
+    .step p { font-size: 13.5px; color: var(--muted); }
+    code {
+      background: rgba(255, 255, 255, 0.08);
+      padding: 2px 6px;
+      border-radius: 6px;
+      font-size: 12.5px;
+      color: #e5e7eb;
+    }
+
+    /* Release notes */
+    .release-list { display: flex; flex-direction: column; gap: 12px; }
+    .release-item {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px 20px;
+    }
+    .release-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 8px;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .release-item ul { padding-left: 18px; color: var(--muted); font-size: 14px; }
+    .release-item li + li { margin-top: 4px; }
+
+    footer {
+      margin-top: 64px;
+      padding-top: 24px;
+      border-top: 1px solid var(--border);
+      text-align: center;
+      color: var(--muted);
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <nav class="nav">
+      <div class="brand">
+        <img src="./icon128.png" alt="Extension Icon" />
+        <span>Reels &amp; Shorts Auto-Engager</span>
+        <span class="badge">v3.4</span>
+      </div>
+      <div class="nav-links">
+        <a href="#features">Features</a>
+        <a href="#install">How to Install</a>
+        <a href="#versions">Versions</a>
+        <a href="https://github.com/Vikram-Bosak/instagram-reels-auto-engager" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
+      </div>
+    </nav>
+
+    <section class="hero">
+      <div class="hero-pill">Manifest V3 • Instagram Reels &amp; YouTube Shorts • v3.4 Latest</div>
+      <h1>Human-Paced Auto-Engagement for Reels &amp; Shorts</h1>
+      <p>
+        Automate watching, liking, saving/bookmarking, following/subscribing, and natural commenting on
+        <strong>Instagram Reels</strong> and <strong>YouTube Shorts</strong> directly from Chrome's Side Panel —
+        with randomized gaps, pause &amp; resume, background-tab keep-alive, and strict hourly safety limits.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="./downloads/instagram-reels-auto-engager-v3.4.zip" download="instagram-reels-auto-engager-v3.4.zip">
+          ⬇ Download Extension ZIP (v3.4)
+        </a>
+        <a class="btn btn-secondary" href="https://github.com/Vikram-Bosak/instagram-reels-auto-engager/releases/tag/v3.4" target="_blank" rel="noopener noreferrer">
+          📦 View v3.4 Release on GitHub
+        </a>
+      </div>
+      <div class="sub-note">
+        Free Chrome Manifest V3 unpacked extension • Includes Instagram &amp; YouTube Shorts automation
+      </div>
+    </section>
+
+    <div class="strip">
+      <div class="strip-card">
+        <strong>2 Platforms</strong>
+        <span>Instagram Reels &amp; YouTube Shorts</span>
+      </div>
+      <div class="strip-card">
+        <strong>Background Safe</strong>
+        <span>Keeps playing across browser tabs</span>
+      </div>
+      <div class="strip-card">
+        <strong>Pause &amp; Resume</strong>
+        <span>Stop on any reel &amp; continue count</span>
+      </div>
+      <div class="strip-card">
+        <strong>Action Log + Links</strong>
+        <span>1-click Copy All with video URLs</span>
+      </div>
+    </div>
+
+    <section id="features" class="section">
+      <h2 class="section-title">Complete Feature List</h2>
+      <p class="section-sub">Built for realistic pacing, clear visibility, and zero silent failures.</p>
+      <div class="grid">
+        <div class="card">
+          <span class="card-icon">📱▶️</span>
+          <h3>Dual-Platform Support</h3>
+          <p>Works seamlessly on both <strong>instagram.com/reels</strong> and <strong>youtube.com/shorts</strong>, automatically locking onto a single active tab per session.</p>
+        </div>
+        <div class="card">
+          <span class="card-icon">🔄</span>
+          <h3>Background Tab Auto-Play Keep-Alive</h3>
+          <p>Switch to other browser tabs without video playback slowing down or pausing — powered by a persistent MV3 Service Worker port, anti-throttle audio keep-alive, and instant background scroll advance.</p>
+        </div>
+        <div class="card">
+          <span class="card-icon">⏸️</span>
+          <h3>Pause &amp; Resume on Any Reel</h3>
+          <p>Use the <strong>Pause</strong> button in the Side Panel or floating in-page HUD to freeze the timer on a specific reel/Short, inspect it manually, and <strong>Resume</strong> your exact count and pacing.</p>
+        </div>
+        <div class="card">
+          <span class="card-icon">🎯</span>
+          <h3>Human Watch Time &amp; Random Gaps</h3>
+          <p>Customize watch percentage range (e.g. 25%–80%), independent Like / Save / Follow / Comment probabilities, min/max reel gaps, and <strong>Separate Actions</strong> mutual exclusivity.</p>
+        </div>
+        <div class="card">
+          <span class="card-icon">📊</span>
+          <h3>Accurate Counters &amp; Clickable Log</h3>
+          <p>Serialized stats lock + swipe verification ensure every watched reel, like, save, follow/sub, and comment is counted accurately, logged with direct video URLs, and exportable with 1-click <strong>Copy All</strong>.</p>
+        </div>
+        <div class="card">
+          <span class="card-icon">💬</span>
+          <h3>Prebuilt &amp; CSV Comment Manager</h3>
+          <p>Ships with 35 human-style English &amp; Hinglish comments, inline add/edit/remove rows, and CSV/TXT import (comma-separated, line-by-line, or quoted) + CSV export with simulated typing.</p>
+        </div>
+        <div class="card">
+          <span class="card-icon">⏱️</span>
+          <h3>Session Timer &amp; Auto-Stop Player Lock</h3>
+          <p>Choose 15–60 min presets or a custom duration. When the timer expires (or you press Stop), automation halts and pauses/mutes the background video player automatically.</p>
+        </div>
+        <div class="card">
+          <span class="card-icon">🛡️</span>
+          <h3>Safety Guardrails &amp; Blacklist</h3>
+          <p>Rolling 1-hour safety caps for Likes, Saves, Follows, and Comments, keyword blacklist skipping, and automatic challenge / verification / action-block detection.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="install" class="section">
+      <h2 class="section-title">How to Install in Chrome</h2>
+      <p class="section-sub">Load the extension in under 1 minute using Chrome Developer Mode.</p>
+      <div class="steps">
+        <div class="step">
+          <div class="step-num">1</div>
+          <h4>Download &amp; Extract</h4>
+          <p>Click <strong>Download Extension ZIP (v3.4)</strong> above and extract the ZIP folder to your computer.</p>
+        </div>
+        <div class="step">
+          <div class="step-num">2</div>
+          <h4>Open Extensions Page</h4>
+          <p>Open <code>chrome://extensions/</code> in Chrome and toggle <strong>Developer mode</strong> ON (top-right corner).</p>
+        </div>
+        <div class="step">
+          <div class="step-num">3</div>
+          <h4>Load Unpacked Folder</h4>
+          <p>Click <strong>Load unpacked</strong> and select the extracted extension folder containing <code>manifest.json</code>.</p>
+        </div>
+        <div class="step">
+          <div class="step-num">4</div>
+          <h4>Open Reels or Shorts</h4>
+          <p>Visit Instagram Reels or YouTube Shorts, click the extension icon to open the Side Panel, verify <code>v3.4</code>, and hit <strong>Start</strong>.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="versions" class="section">
+      <h2 class="section-title">Version History</h2>
+      <p class="section-sub">Every update is versioned and tagged in Git so you can roll back anytime.</p>
+      <div class="release-list">
+        <div class="release-item">
+          <div class="release-head">
+            <strong>v3.4 — Current Release</strong>
+            <span class="badge">v3.4</span>
+          </div>
+          <ul>
+            <li>Fixed video playback slowing down or stopping when switching to another browser tab using a persistent MV3 keep-alive port, 30s alarm backup, MAIN-world <code>hasFocus</code> + WebAudio anti-throttle keep-alive, <code>playbackRate = 1</code> enforcement, and instant background scroll advance.</li>
+            <li>Created this GitHub Pages site with direct v3.4 ZIP download link and full feature list.</li>
+          </ul>
+        </div>
+        <div class="release-item">
+          <div class="release-head">
+            <strong>v3.3</strong>
+            <span class="badge">Tag v3.3</span>
+          </div>
+          <ul>
+            <li>Added <code>withStatsLock</code> mutex and swipe-verified watch counting so numbers stay accurate across every reel/Short.</li>
+            <li>Added <strong>Pause / Resume</strong> buttons in both Side Panel and floating HUD, freezing the timer on a specific reel and continuing counts seamlessly.</li>
+          </ul>
+        </div>
+        <div class="release-item">
+          <div class="release-head">
+            <strong>v3.2</strong>
+            <span class="badge">Tag v3.2</span>
+          </div>
+          <ul>
+            <li>Added visible version badges, <code>CHANGELOG.md</code>, runtime-ID reload cleanup, startup log race fix, and Like-skip diagnostics.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      Reels &amp; Shorts Auto-Engager v3.4 • <a href="https://github.com/Vikram-Bosak/instagram-reels-auto-engager" target="_blank" rel="noopener noreferrer" style="text-decoration:underline;">GitHub Repository</a> • <a href="./downloads/instagram-reels-auto-engager-v3.4.zip" download>Download ZIP</a>
+    </footer>
+  </div>
+</body>
+</html>

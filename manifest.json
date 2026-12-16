@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Instagram Reels & YouTube Shorts Auto-Engager",
-  "version": "3.3.0",
-  "version_name": "v3.3",
+  "version": "3.4.0",
+  "version_name": "v3.4",
   "description": "Automates scrolling, liking, saving, following/subscribing, and commenting on Instagram Reels and YouTube Shorts with rate limits and human-like pacing.",
   "permissions": [
     "storage",

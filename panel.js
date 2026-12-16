@@ -5,7 +5,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const statusBadge = document.getElementById('statusBadge');
   const versionBadge = document.getElementById('versionBadge');
   const hint = document.getElementById('hint');
-  const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.3';
+  const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.4';
   if (versionBadge) versionBadge.textContent = EXT_VERSION;
 
   // Session Timer elements

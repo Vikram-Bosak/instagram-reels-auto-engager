@@ -1,7 +1,7 @@
 // Background Service Worker for Instagram Reels & YouTube Shorts Auto-Engager
 // Handles state management, session timer auto-stop, safety limits, stats, and side-panel integration.
 
-const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.3';
+const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.4';
 
 const STORAGE_KEYS = {
   SETTINGS: 'ig_auto_settings',
@@ -376,12 +376,43 @@ async function setTabKeepAlive(tabId, enabled) {
       world: 'MAIN',
       func: (enable) => {
         window.__autoEngagerKeepAlive = !!enable;
+
+        // Lightweight near-silent WebAudio keep-alive prevents Chromium from throttling timers
+        // or suspending background video playback when switching tabs.
+        const syncAudioKeepAlive = () => {
+          try {
+            if (window.__autoEngagerKeepAlive) {
+              if (!window.__autoEngagerAudioCtx) {
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                if (AudioCtx) {
+                  const ctx = new AudioCtx();
+                  const osc = ctx.createOscillator();
+                  const gain = ctx.createGain();
+                  osc.type = 'sine';
+                  osc.frequency.value = 180;
+                  gain.gain.value = 0.00005;
+                  osc.connect(gain);
+                  gain.connect(ctx.destination);
+                  osc.start();
+                  window.__autoEngagerAudioCtx = ctx;
+                }
+              }
+              if (window.__autoEngagerAudioCtx && window.__autoEngagerAudioCtx.state === 'suspended') {
+                window.__autoEngagerAudioCtx.resume().catch(() => {});
+              }
+            } else if (window.__autoEngagerAudioCtx && window.__autoEngagerAudioCtx.state === 'running') {
+              window.__autoEngagerAudioCtx.suspend().catch(() => {});
+            }
+          } catch (err) {}
+        };
+
         if (!window.__autoEngagerKeepAliveInstalled) {
           window.__autoEngagerKeepAliveInstalled = true;
           try {
             const docProto = Document.prototype;
             const origHiddenDesc = Object.getOwnPropertyDescriptor(docProto, 'hidden');
             const origVisDesc = Object.getOwnPropertyDescriptor(docProto, 'visibilityState');
+            const origHasFocus = typeof document.hasFocus === 'function' ? document.hasFocus.bind(document) : null;
             if (origHiddenDesc && origHiddenDesc.get && origHiddenDesc.configurable) {
               Object.defineProperty(document, 'hidden', {
                 configurable: true,
@@ -400,16 +431,26 @@ async function setTabKeepAlive(tabId, enabled) {
                 }
               });
             }
+            if (origHasFocus) {
+              document.hasFocus = function() {
+                if (window.__autoEngagerKeepAlive) return true;
+                return origHasFocus();
+              };
+            }
             const blockWhenActive = (e) => {
               if (window.__autoEngagerKeepAlive) {
                 e.stopImmediatePropagation();
+                syncAudioKeepAlive();
               }
             };
             document.addEventListener('visibilitychange', blockWhenActive, true);
             document.addEventListener('webkitvisibilitychange', blockWhenActive, true);
             window.addEventListener('blur', blockWhenActive, true);
+            window.addEventListener('focusout', blockWhenActive, true);
+            document.addEventListener('play', syncAudioKeepAlive, true);
           } catch (err) {}
         }
+        syncAudioKeepAlive();
       },
       args: [!!enabled]
     });
@@ -505,17 +546,37 @@ async function checkSessionExpiry() {
 }
 setInterval(checkSessionExpiry, 2000);
 
-// Alarm to prune hourly limits periodically and wake up on session expiry
+// Alarm to prune hourly limits periodically, wake on session expiry, and pulse background tabs
 chrome.alarms.create('pruneHourly', { periodInMinutes: 10 });
+chrome.alarms.create('keepAlivePulse', { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === 'pruneHourly') {
     withLimitLock(async () => {
       await writeLimits(await readLimits());
     });
-  } else if (alarm.name === 'sessionExpiry') {
+  } else if (alarm.name === 'sessionExpiry' || alarm.name === 'keepAlivePulse') {
     checkSessionExpiry();
   }
 });
+
+// Persistent port listener keeps MV3 service worker & background tab synced cleanly
+if (chrome.runtime && chrome.runtime.onConnect) {
+  chrome.runtime.onConnect.addListener((port) => {
+    if (!port || port.name !== 'keep-alive-port') return;
+    const pingTimer = setInterval(() => {
+      try {
+        port.postMessage({ type: 'PING', ts: Date.now() });
+      } catch (e) {
+        clearInterval(pingTimer);
+      }
+      checkSessionExpiry();
+    }, 1500);
+    port.onDisconnect.addListener(() => {
+      clearInterval(pingTimer);
+    });
+    port.onMessage.addListener(() => {});
+  });
+}
 
 // Message listener
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {

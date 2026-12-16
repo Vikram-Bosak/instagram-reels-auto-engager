@@ -1,46 +1,28 @@
-# 📱 Instagram Reels Auto-Engager (Human-like Edition)
+# 📱▶️ Instagram Reels & YouTube Shorts Auto-Engager (`v3.4`)
 
-Instagram Reels के लिए एक संपूर्ण, प्राकृतिक और मानवीय (Human-like behavior) ऑटोमेशन क्रोम एक्सटेंशन (Manifest V3)।
+Instagram Reels और YouTube Shorts के लिए एक संपूर्ण, मानवीय (Human-like behavior) ऑटोमेशन क्रोम एक्सटेंशन (Manifest V3)।
 
----
-
-## 🌟 नए एवं उन्नत फ़ीचर्स (Updated Features)
-
-1. **⏱️ रैंडम वॉच टाइम & स्वाइप अप (Human Watch Percentage):**
-   - वीडियो को एक निश्चित समय में नहीं, बल्कि वीडियो की कुल लंबाई के आधार पर रैंडम प्रतिशत (उदा. **25% से 80%**) देखकर स्वाइप अप किया जाता है।
-   - कुछ रील्स 25% पर स्वाइप होंगी, कुछ 45% पर, और कुछ 75%-80% तक देखी जाएँगी।
-   - स्लाइडर्स की मदद से आप न्यूनतम व अधिकतम वॉच प्रतिशत आसानी से एडजस्ट कर सकते हैं।
-
-2. **🎯 इंसानी गैप व म्यूचुअली एक्सक्लूसिव एक्शन्स (Separate Actions & Gaps):**
-   - **एक्शन्स के बीच रैंडम गैप:**
-     - **Likes:** हर 3 से 8 रील्स के बीच रैंडमली।
-     - **Saves (Bookmarks):** हर 5 से 12 रील्स के बीच रैंडमली।
-     - **Follows:** हर 8 से 25 रील्स के बीच रैंडमली।
-     - **Comments:** हर 10 से 30 रील्स के बीच रैंडमली।
-   - **Separate Actions मोड:** यदि किसी रील को लाइक किया गया है तो उस पर सेव नहीं होगा; यदि सेव किया गया है तो लाइक नहीं होगा। अधिकांश रील्स केवल देखी और स्वाइप की जाएँगी (लगभग 65-75%), जिससे इंस्टाग्राम का स्पैम एल्गोरिदम कभी ट्रिगर नहीं होता।
-
-3. **🔖 Save / Bookmark फ़ीचर:**
-   - रील्स को ऑटो-सेव/बुकमार्क करने का नया विकल्प, स्वतंत्र प्रोबेबिलिटी, गैप सेटिंग्स और प्रति घंटे सुरक्षा सीमा के साथ।
-
-4. **💬 कमेंट्स मैनेजमेंट & CSV / TXT फ़ाइल अपलोड:**
-   - **60+ प्रीबिल्ट इंसानी कमेंट्स:** सामान्य बोलचाल वाले कमेंट्स (उदा. *"Best video 🔥"*, *"Loved this! 🙌"*, *"Bhai gazab video banayi hai 👌"*, *"So accurate haha 😂"*) पहले से शामिल हैं।
-   - **CSV / TXT फ़ाइल अपलोड बटन:** अपनी कस्टम कमेंट लिस्ट को सीधे अपलोड करें।
-   - **Export CSV बटन:** एक्सटेंशन के सभी कमेंट्स को एक क्लिक में डाउनलोड करें।
-   - **नेचुरल टाइपिंग सिमुलेशन:** कमेंट्स को इंसानी कीस्ट्रोक डिले के साथ टाइप किया जाता है।
-
-5. **🛡️ सेफ्टी एवं चैलेंज डिटेक्शन:**
-   - प्रति घंटे अधिकतम सीमा (Likes, Saves, Follows, Comments).
-   - कीवर्ड ब्लैकलिस्ट (Blacklist keywords).
-   - "Action Blocked" या Captcha आने पर तत्काल ऑटो-स्टॉप।
+- 🌐 **GitHub Page & Download:** [https://vikram-bosak.github.io/instagram-reels-auto-engager/](https://vikram-bosak.github.io/instagram-reels-auto-engager/)
+- 📦 **Direct Extension ZIP (`v3.4`):** [docs/downloads/instagram-reels-auto-engager-v3.4.zip](./docs/downloads/instagram-reels-auto-engager-v3.4.zip)
+- 📜 **Changelog:** [CHANGELOG.md](./CHANGELOG.md)
 
 ---
 
-## 🚀 Chrome में कैसे अपडेट/लोड करें
+## 🌟 मुख्य फ़ीचर्स (Features)
 
-1. गूगल क्रोम में `chrome://extensions/` खोलें।
-2. यदि पहले से एक्सटेंशन लोड है, तो उसके कार्ड पर **🔄 Refresh (Reload)** बटन दबाएँ।
-3. यदि पहली बार लोड कर रहे हैं:
-   - ऊपर दाईं ओर **"Developer mode"** ऑन करें।
-   - **"Load unpacked"** पर क्लिक करके यह फ़ोल्डर चुनें:
-     `/root/Downloads/instagram-reels-auto-engager`
-4. [instagram.com/reels](https://www.instagram.com/reels/) पर जाएँ, एक्सटेंशन का साइड पैनल खोलें और **Start** दबाएँ!
+1. **📱▶️ Dual-Platform Support:** Instagram Reels और YouTube Shorts दोनों पर काम करता है, सिंगल-टैब लॉक के साथ।
+2. **🔄 Background Tab Playback Keep-Alive (`v3.4`):** दूसरे ब्राउज़र टैब पर स्विच करने पर भी वीडियो धीमा या पॉज़ नहीं होता — लगातार प्ले और स्वाइप होता रहता है।
+3. **⏸️ Pause & Resume System (`v3.3`):** Side Panel या फ्लोटिंग HUD में **Pause** दबाकर किसी भी रील/शॉर्ट पर रुक सकते हैं (टाइमर फ्रीज़ रहेगा) और **Resume** से गिनती वहीं से आगे बढ़ेगी।
+4. **📊 Accurate Watch Count & Clickable Log:** `withStatsLock` और स्वाइप वेरिफिकेशन के साथ हर रील/शॉर्ट की सटीक गिनती, वीडियो लिंक के साथ Action Log और 1-क्लिक **Copy All** / **Clear** बटन।
+5. **⏱️ रैंडम वॉच टाइम & इंसानी गैप:** कस्टम वॉच % (`25%–80%`), अलग-अलग Like / Save / Follow / Comment प्रोबेबिलिटी, मिनिमम-मैक्सिमम गैप और **Separate Actions** मोड।
+6. **💬 कमेंट्स मैनेजर & CSV अपलोड:** 35+ प्रीबिल्ट कमेंट्स, CSV/TXT (कॉमा, लाइन-बाई-लाइन, कोटेड) अपलोड और नेचुरल टाइपिंग।
+7. **🛡️ सेफ्टी लिमिट्स & ऑटो-स्टॉप:** प्रति घंटा सुरक्षा सीमा, कीवर्ड ब्लैकलिस्ट, चैलेंज डिटेक्शन और सेशन पूरा होने पर वीडियो प्लेयर ऑफ लॉक।
+
+---
+
+## 🚀 Chrome में कैसे लोड करें
+
+1. ऊपर दिए लिंक (या GitHub Releases) से `v3.4` ZIP डाउनलोड करके अनज़िप (Extract) करें।
+2. क्रोम में `chrome://extensions/` खोलें और **Developer mode** ऑन करें।
+3. **"Load unpacked"** पर क्लिक करके एक्सटेंशन फ़ोल्डर चुनें (यदि पहले से लोड है तो **Reload 🔄** दबाएँ)।
+4. Instagram Reels या YouTube Shorts खोलें, Side Panel में **`v3.4`** देखें और **Start** दबाएँ!
