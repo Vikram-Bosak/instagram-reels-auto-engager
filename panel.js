@@ -5,7 +5,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const statusBadge = document.getElementById('statusBadge');
   const versionBadge = document.getElementById('versionBadge');
   const hint = document.getElementById('hint');
-  const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.4';
+  const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.5';
   if (versionBadge) versionBadge.textContent = EXT_VERSION;
 
   // Session Timer elements
@@ -409,12 +409,22 @@ document.addEventListener('DOMContentLoaded', () => {
     try {
       const res = await chrome.runtime.sendMessage({ type: 'GET_PREBUILT_COMMENTS' });
       if (res && res.comments && res.comments.length > 0) {
-        const existing = commentRowValues();
-        const combined = Array.from(new Set([...existing, ...res.comments]));
+        const legacyHindi = new Set([
+          'Bhai gazab video banayi hai 🔥',
+          'Bahut sahi explanation bro! 👌',
+          'Superb video brother 🙌',
+          'Kamaal ka content hai bhai 👏',
+          'Bilkul sahi baat kahi 💯',
+          'Maza aa gaya dekh ke 😂🔥',
+          'Ek number video! 👌',
+          'Sahi baat hai bhai 👏'
+        ]);
+        const existing = commentRowValues().filter(c => !legacyHindi.has(c));
+        const combined = Array.from(new Set([...res.comments, ...existing]));
         renderCommentRows(combined);
         await persistSettingsNow();
         updateCommentNote();
-        showHint(`${res.comments.length} प्रीबिल्ट इंसानी कमेंट्स लोड हो गए!`);
+        showHint(`${res.comments.length} अमेरिकन इंग्लिश प्रीबिल्ट कमेंट्स लोड हो गए!`);
       }
     } catch (e) {
       showHint('प्रीबिल्ट कमेंट्स लोड करने में समस्या आई।');

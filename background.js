@@ -1,7 +1,7 @@
 // Background Service Worker for Instagram Reels & YouTube Shorts Auto-Engager
 // Handles state management, session timer auto-stop, safety limits, stats, and side-panel integration.
 
-const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.4';
+const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.5';
 
 const STORAGE_KEYS = {
   SETTINGS: 'ig_auto_settings',
@@ -20,7 +20,7 @@ const PREBUILT_COMMENTS = [
   "Amazing perspective ✨",
   "The editing on this is top notch 👏",
   "Watched this 3 times already lol",
-  "Bro explained it perfectly 💯",
+  "Explained it perfectly 💯",
   "Saving this for later!",
   "Great content as always 👍",
   "Totally agree with this 👏",
@@ -28,11 +28,11 @@ const PREBUILT_COMMENTS = [
   "Too good! 🔥🔥",
   "Needed to hear this today 🙌",
   "Such clean work 👌",
-  "10/10 explanation 💯",
+  "10/10 breakdown 💯",
   "Haha so true 😂",
-  "Keep it up bro! 🚀",
+  "Keep up the great work! 🚀",
   "Pure gold ✨",
-  "Awesome reel! 🔥",
+  "Seriously underrated clip 🔥",
   "Next level creativity 👏",
   "Very well explained 👍",
   "Can't stop laughing at this 😂",
@@ -40,6 +40,17 @@ const PREBUILT_COMMENTS = [
   "Simple and effective 👌",
   "Quality content right here 💯",
   "Loved every second of this ✨",
+  "Wait why is this so accurate 😂",
+  "Glad this popped up on my feed 🙌",
+  "No lie this actually helped a lot 👌",
+  "Literally had to replay that twice 💯",
+  "Instant save, this is gold 🔥",
+  "Cleanest take I've seen all week 👏",
+  "Respect the effort on this one 🙌",
+  "Lowkey one of the best clips on here 🔥"
+];
+
+const LEGACY_HINDI_COMMENTS = new Set([
   "Bhai gazab video banayi hai 🔥",
   "Bahut sahi explanation bro! 👌",
   "Superb video brother 🙌",
@@ -47,8 +58,18 @@ const PREBUILT_COMMENTS = [
   "Bilkul sahi baat kahi 💯",
   "Maza aa gaya dekh ke 😂🔥",
   "Ek number video! 👌",
-  "Sahi baat hai bhai 👏"
-];
+  "Sahi baat hai bhai 👏",
+  "Awesome reel! 🔥"
+]);
+
+function upgradeCommentListToEnglish(list) {
+  const arr = Array.isArray(list) ? list.map(s => String(s).trim()).filter(Boolean) : [];
+  if (arr.length === 0) return [...PREBUILT_COMMENTS];
+  const hadLegacy = arr.some(c => LEGACY_HINDI_COMMENTS.has(c));
+  if (!hadLegacy) return arr;
+  const customOnly = arr.filter(c => !LEGACY_HINDI_COMMENTS.has(c) && !PREBUILT_COMMENTS.includes(c));
+  return Array.from(new Set([...PREBUILT_COMMENTS, ...customOnly]));
+}
 
 const DEFAULT_SETTINGS = {
   // Session duration in minutes (Auto-stops when time is up)
@@ -131,11 +152,14 @@ chrome.action.onClicked.addListener(async (tab) => {
 async function initializeStorage() {
   const settings = await chrome.storage.local.get(STORAGE_KEYS.SETTINGS);
   if (!settings[STORAGE_KEYS.SETTINGS]) {
-    await chrome.storage.local.set({ [STORAGE_KEYS.SETTINGS]: DEFAULT_SETTINGS });
+    await chrome.storage.local.set({
+      [STORAGE_KEYS.SETTINGS]: { ...DEFAULT_SETTINGS, americanCommentsV35: true }
+    });
   } else {
     const merged = { ...DEFAULT_SETTINGS, ...settings[STORAGE_KEYS.SETTINGS] };
-    if (!merged.commentTexts || merged.commentTexts.length === 0) {
-      merged.commentTexts = PREBUILT_COMMENTS;
+    if (!merged.americanCommentsV35 || !merged.commentTexts || merged.commentTexts.length === 0) {
+      merged.commentTexts = upgradeCommentListToEnglish(merged.commentTexts);
+      merged.americanCommentsV35 = true;
     }
     await chrome.storage.local.set({ [STORAGE_KEYS.SETTINGS]: merged });
   }
@@ -180,7 +204,13 @@ async function writeLimits(limits) {
 
 async function getSettings() {
   const res = await chrome.storage.local.get(STORAGE_KEYS.SETTINGS);
-  return { ...DEFAULT_SETTINGS, ...(res[STORAGE_KEYS.SETTINGS] || {}) };
+  const merged = { ...DEFAULT_SETTINGS, ...(res[STORAGE_KEYS.SETTINGS] || {}) };
+  if (!merged.americanCommentsV35) {
+    merged.commentTexts = upgradeCommentListToEnglish(merged.commentTexts);
+    merged.americanCommentsV35 = true;
+    await chrome.storage.local.set({ [STORAGE_KEYS.SETTINGS]: merged });
+  }
+  return merged;
 }
 
 function hourlyLimitFor(settings, actionType) {
@@ -368,14 +398,61 @@ const IG_TAB_URLS = ['https://*.instagram.com/*', 'https://instagram.com/*'];
 const YT_TAB_URLS = ['https://*.youtube.com/*', 'https://youtube.com/*'];
 const ALL_TARGET_URLS = [...IG_TAB_URLS, ...YT_TAB_URLS];
 
-async function setTabKeepAlive(tabId, enabled) {
+async function setTabKeepAlive(tabId, modeOrEnabled) {
   if (!tabId || !chrome.scripting || !chrome.scripting.executeScript) return;
+  const mode = typeof modeOrEnabled === 'string'
+    ? modeOrEnabled
+    : (modeOrEnabled ? 'keep-alive' : 'neutral');
   try {
     await chrome.scripting.executeScript({
       target: { tabId },
       world: 'MAIN',
-      func: (enable) => {
-        window.__autoEngagerKeepAlive = !!enable;
+      func: (targetMode) => {
+        window.__autoEngagerKeepAlive = targetMode === 'keep-alive';
+        window.__autoEngagerStopLock = targetMode === 'stop-lock';
+        if (targetMode === 'stop-lock') {
+          window.__autoEngagerStopLockTime = Date.now();
+        }
+
+        // Guard HTMLMediaElement.prototype.play once so site React/YouTube loops cannot auto-resume
+        // playback after session completion until the user explicitly hits Play / Space / k.
+        if (!window.__autoEngagerPlayGuarded) {
+          window.__autoEngagerPlayGuarded = true;
+          try {
+            const origPlay = HTMLMediaElement.prototype.play;
+            HTMLMediaElement.prototype.play = function(...args) {
+              if (window.__autoEngagerStopLock) {
+                try {
+                  this.autoplay = false;
+                  this.pause();
+                } catch (e) {}
+                return Promise.resolve();
+              }
+              return origPlay.apply(this, args);
+            };
+          } catch (err) {}
+        }
+
+        if (!window.__autoEngagerStopUnlockInstalled) {
+          window.__autoEngagerStopUnlockInstalled = true;
+          const onMainUnlock = (e) => {
+            if (!window.__autoEngagerStopLock || !e || !e.isTrusted) return;
+            if (Date.now() - (window.__autoEngagerStopLockTime || 0) < 600) return;
+            const tgt = e.target;
+            if (tgt && tgt.closest && tgt.closest('#ig-auto-engager-hud, #yt-shorts-auto-engager-hud')) return;
+            if (e.type === 'keydown') {
+              if (e.key === ' ' || e.key === 'k' || e.key === 'K') {
+                window.__autoEngagerStopLock = false;
+              }
+            } else if (e.type === 'pointerdown') {
+              if (tgt && tgt.closest && tgt.closest('video, [aria-label*="Play" i], .ytp-play-button, #shorts-player, [aria-label*="Pause" i]')) {
+                window.__autoEngagerStopLock = false;
+              }
+            }
+          };
+          document.addEventListener('pointerdown', onMainUnlock, true);
+          document.addEventListener('keydown', onMainUnlock, true);
+        }
 
         // Lightweight near-silent WebAudio keep-alive prevents Chromium from throttling timers
         // or suspending background video playback when switching tabs.
@@ -450,9 +527,26 @@ async function setTabKeepAlive(tabId, enabled) {
             document.addEventListener('play', syncAudioKeepAlive, true);
           } catch (err) {}
         }
+
         syncAudioKeepAlive();
+
+        if (targetMode === 'stop-lock') {
+          try {
+            const ytPlayer = document.querySelector('#movie_player');
+            if (ytPlayer && typeof ytPlayer.pauseVideo === 'function') {
+              ytPlayer.pauseVideo();
+            }
+          } catch (e) {}
+          try {
+            for (const m of document.querySelectorAll('video, audio')) {
+              m.autoplay = false;
+              m.muted = true;
+              if (!m.paused) m.pause();
+            }
+          } catch (e) {}
+        }
       },
-      args: [!!enabled]
+      args: [mode]
     });
   } catch (e) {}
 }
@@ -464,6 +558,8 @@ async function broadcastState(overrideType = null) {
   const isPaused = stateObj.isPaused || false;
   const activeTabId = stateObj.activeTabId || null;
   const settings = { ...DEFAULT_SETTINGS, ...(stored[STORAGE_KEYS.SETTINGS] || {}) };
+  const stopReason = stateObj.reason || '';
+  const shouldStopLock = !isRunning && !!stopReason;
 
   const tabs = await chrome.tabs.query({ url: ALL_TARGET_URLS });
   for (const tab of tabs) {
@@ -472,11 +568,16 @@ async function broadcastState(overrideType = null) {
     if (shouldRunHere) {
       msgType = overrideType || (isPaused ? 'PAUSE' : 'START');
     }
-    setTabKeepAlive(tab.id, shouldRunHere && !isPaused);
+    const mode = shouldRunHere
+      ? (isPaused ? 'neutral' : 'keep-alive')
+      : (shouldStopLock ? 'stop-lock' : 'neutral');
+    setTabKeepAlive(tab.id, mode);
     chrome.tabs.sendMessage(tab.id, {
       type: msgType,
       isRunning: shouldRunHere,
       isPaused: shouldRunHere ? isPaused : false,
+      stopLock: !shouldRunHere && shouldStopLock,
+      reason: stopReason || null,
       activeTabId,
       startedAt: stateObj.startedAt || null,
       sessionEndAt: stateObj.sessionEndAt || null,
@@ -765,7 +866,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             sessionEndAt,
             pausedRemainingMs: null,
             durationMins,
-            reason: null
+            reason: willRun ? null : 'user-stopped'
           }
         });
 

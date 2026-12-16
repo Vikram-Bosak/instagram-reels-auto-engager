@@ -4,7 +4,18 @@ Every release is tagged in Git so you can easily inspect changes or restore/reve
 
 ---
 
-## v3.4 (Current)
+## v3.5 (Current)
+- **Fix: Video Still Playing After Session Completion**:
+  - Added a `MAIN`-world media playback lock (`window.__autoEngagerStopLock`) inside `setTabKeepAlive(tabId, 'stop-lock')` in `background.js` that guards `HTMLMediaElement.prototype.play`, calls YouTube `#movie_player.pauseVideo()`, and mutes/pauses all `<video>`/`<audio>` elements immediately on session expiry or Stop.
+  - Added `clickExplicitPauseIfPlaying()` to `youtube_content.js`, removed the `isOnShortsPage()` gate around `activatePauseLock()` in `stop()`, and added `canplay` / `loadeddata` capture listeners so newly buffered Reels/Shorts cannot auto-play after a session completes.
+  - Restricted `onUserUnlockInteraction` in both `content.js` and `youtube_content.js` (and `MAIN`-world unlock) so clicking back into a tab or blank space never unlocks playback — only an explicit user click on the video/Play button or pressing `Space`/`k` unlocks it.
+- **American English Default Comments**:
+  - Replaced all Hindi/Hinglish strings in `PREBUILT_COMMENTS` (`background.js`) with 35 natural American English comments tailored for US Instagram Reels and YouTube Shorts audiences.
+  - Added automatic one-time migration (`upgradeCommentListToEnglish`) in `initializeStorage` and `getSettings` (plus cleanup in `panel.js` `Load Prebuilt Comments`) so existing installations seamlessly upgrade legacy Hindi default comments to American English while keeping custom English comments intact.
+
+---
+
+## v3.4 (Tag `v3.4` — `a16411b`)
 - **Fix: Background Tab Playback Slowdown & Stopping**:
   - Added a persistent MV3 `chrome.runtime.connect` (`keep-alive-port`) channel between content scripts (`content.js`, `youtube_content.js`) and `background.js`, auto-reconnecting every 24s before Chrome's 30s service worker timeout, plus a 30s `keepAlivePulse` alarm backup.
   - Upgraded `setTabKeepAlive(tabId, enabled)` (`world: 'MAIN'`) to keep `document.hasFocus()` returning `true`, suppress `focusout`/`blur`/`visibilitychange` while running, and manage an inaudible low-gain (`0.00005`) `AudioContext` oscillator (suspended immediately on Pause/Stop) to prevent Chromium background tab timer throttling and video track freeze.

@@ -4,7 +4,7 @@
   'use strict';
 
   const CURRENT_RUNTIME_ID = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id) ? chrome.runtime.id : 'yt-local';
-  const EXT_VERSION = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.4';
+  const EXT_VERSION = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.5';
   const prevInst = window.__ytShortsAutoEngagerInstance;
   if (prevInst && prevInst.runtimeId === CURRENT_RUNTIME_ID && prevInst.active) {
     console.log('[YouTube Shorts Auto-Engager] Already active in this tab.');
@@ -25,6 +25,7 @@
   let isRunning = false;
   let isPaused = false;
   let pauseLockActive = false;
+  let pauseLockActivatedAt = 0;
   let pauseLockInterval = null;
   const mutedByLock = new WeakSet();
   let runToken = 0;
@@ -1682,13 +1683,31 @@
   }
 
   // --- PERSISTENT PAUSE LOCK ON STOP ---
+  function clickExplicitPauseIfPlaying() {
+    try {
+      const v = findVisibleVideo();
+      if (!v || v.paused) return;
+      for (const btn of document.querySelectorAll('.ytp-play-button, button[aria-label="Pause" i], button[aria-label*="Pause (" i], [role="button"][aria-label="Pause" i]')) {
+        if (!isElementVisible(btn)) continue;
+        const lbl = (btn.getAttribute('aria-label') || '').toLowerCase();
+        if (lbl.includes('pause') || lbl.includes('रोकें')) {
+          syntheticClick(btn);
+          break;
+        }
+      }
+    } catch (e) {}
+  }
+
   function pauseAllVideos(muteDuringLock = false) {
     try {
       for (const media of document.querySelectorAll('video, audio')) {
         try {
-          if (muteDuringLock && !media.muted) {
-            mutedByLock.add(media);
-            media.muted = true;
+          if (muteDuringLock) {
+            media.autoplay = false;
+            if (!media.muted) {
+              mutedByLock.add(media);
+              media.muted = true;
+            }
           }
           if (!media.paused) media.pause();
         } catch (e) {}
@@ -1701,6 +1720,7 @@
     const target = e.target;
     if (!target || (target.tagName !== 'VIDEO' && target.tagName !== 'AUDIO')) return;
     try {
+      target.autoplay = false;
       if (!target.muted) {
         mutedByLock.add(target);
         target.muted = true;
@@ -1710,9 +1730,18 @@
   }
 
   function onUserUnlockInteraction(e) {
-    if (!pauseLockActive) return;
-    if (e && e.isTrusted) {
-      releasePauseLock();
+    if (!pauseLockActive || !e || !e.isTrusted) return;
+    if (Date.now() - pauseLockActivatedAt < 600) return;
+    const tgt = e.target;
+    if (tgt && tgt.closest && tgt.closest('#yt-shorts-auto-engager-hud')) return;
+    if (e.type === 'keydown') {
+      if (e.key === ' ' || e.key === 'k' || e.key === 'K') {
+        releasePauseLock();
+      }
+    } else if (e.type === 'pointerdown') {
+      if (tgt && tgt.closest && tgt.closest('video, [aria-label*="Play" i], .ytp-play-button, #shorts-player, [aria-label*="Pause" i]')) {
+        releasePauseLock();
+      }
     }
   }
 
@@ -1722,9 +1751,13 @@
       return;
     }
     pauseLockActive = true;
+    pauseLockActivatedAt = Date.now();
+    clickExplicitPauseIfPlaying();
     pauseAllVideos(true);
     document.addEventListener('play', onLockedMediaPlay, true);
     document.addEventListener('playing', onLockedMediaPlay, true);
+    document.addEventListener('canplay', onLockedMediaPlay, true);
+    document.addEventListener('loadeddata', onLockedMediaPlay, true);
     document.addEventListener('pointerdown', onUserUnlockInteraction, true);
     document.addEventListener('keydown', onUserUnlockInteraction, true);
     if (pauseLockInterval) clearInterval(pauseLockInterval);
@@ -1745,6 +1778,8 @@
     }
     document.removeEventListener('play', onLockedMediaPlay, true);
     document.removeEventListener('playing', onLockedMediaPlay, true);
+    document.removeEventListener('canplay', onLockedMediaPlay, true);
+    document.removeEventListener('loadeddata', onLockedMediaPlay, true);
     document.removeEventListener('pointerdown', onUserUnlockInteraction, true);
     document.removeEventListener('keydown', onUserUnlockInteraction, true);
     try {
@@ -1931,8 +1966,8 @@
       fn();
     }
     deactivateKeepAlive();
+    activatePauseLock();
     if (isOnShortsPage()) {
-      activatePauseLock();
       hudSetStatus('Stopped — Player off', 'stopped');
       hudLog('info', 'Stopped & Shorts player paused');
     }

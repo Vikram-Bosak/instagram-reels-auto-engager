@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Instagram Reels &amp; YouTube Shorts Auto-Engager — Chrome Extension (v3.4)</title>
+  <title>Instagram Reels &amp; YouTube Shorts Auto-Engager — Chrome Extension (v3.5)</title>
   <link rel="icon" type="image/png" href="./icon128.png" />
   <style>
     :root {
@@ -257,7 +257,7 @@
       <div class="brand">
         <img src="./icon128.png" alt="Extension Icon" />
         <span>Reels &amp; Shorts Auto-Engager</span>
-        <span class="badge">v3.4</span>
+        <span class="badge">v3.5</span>
       </div>
       <div class="nav-links">
         <a href="#features">Features</a>
@@ -268,7 +268,7 @@
     </nav>
 
     <section class="hero">
-      <div class="hero-pill">Manifest V3 • Instagram Reels &amp; YouTube Shorts • v3.4 Latest</div>
+      <div class="hero-pill">Manifest V3 • Instagram Reels &amp; YouTube Shorts • v3.5 Latest</div>
       <h1>Human-Paced Auto-Engagement for Reels &amp; Shorts</h1>
       <p>
         Automate watching, liking, saving/bookmarking, following/subscribing, and natural commenting on
@@ -276,11 +276,11 @@
         with randomized gaps, pause &amp; resume, background-tab keep-alive, and strict hourly safety limits.
       </p>
       <div class="cta-row">
-        <a class="btn btn-primary" href="./downloads/instagram-reels-auto-engager-v3.4.zip" download="instagram-reels-auto-engager-v3.4.zip">
-          ⬇ Download Extension ZIP (v3.4)
+        <a class="btn btn-primary" href="./downloads/instagram-reels-auto-engager-v3.5.zip" download="instagram-reels-auto-engager-v3.5.zip">
+          ⬇ Download Extension ZIP (v3.5)
         </a>
-        <a class="btn btn-secondary" href="https://github.com/Vikram-Bosak/instagram-reels-auto-engager/releases/tag/v3.4" target="_blank" rel="noopener noreferrer">
-          📦 View v3.4 Release on GitHub
+        <a class="btn btn-secondary" href="https://github.com/Vikram-Bosak/instagram-reels-auto-engager/releases/tag/v3.5" target="_blank" rel="noopener noreferrer">
+          📦 View v3.5 Release on GitHub
         </a>
       </div>
       <div class="sub-note">
@@ -339,12 +339,12 @@
         <div class="card">
           <span class="card-icon">💬</span>
           <h3>Prebuilt &amp; CSV Comment Manager</h3>
-          <p>Ships with 35 human-style English &amp; Hinglish comments, inline add/edit/remove rows, and CSV/TXT import (comma-separated, line-by-line, or quoted) + CSV export with simulated typing.</p>
+          <p>Ships with 35 natural American English comments, inline add/edit/remove rows, and CSV/TXT import (comma-separated, line-by-line, or quoted) + CSV export with simulated typing.</p>
         </div>
         <div class="card">
           <span class="card-icon">⏱️</span>
           <h3>Session Timer &amp; Auto-Stop Player Lock</h3>
-          <p>Choose 15–60 min presets or a custom duration. When the timer expires (or you press Stop), automation halts and pauses/mutes the background video player automatically.</p>
+          <p>Choose 15–60 min presets or a custom duration. When the timer expires (or you press Stop), a strict MAIN-world + content-script lock pauses and stops the video player automatically until you click Play.</p>
         </div>
         <div class="card">
           <span class="card-icon">🛡️</span>
@@ -361,7 +361,7 @@
         <div class="step">
           <div class="step-num">1</div>
           <h4>Download &amp; Extract</h4>
-          <p>Click <strong>Download Extension ZIP (v3.4)</strong> above and extract the ZIP folder to your computer.</p>
+          <p>Click <strong>Download Extension ZIP (v3.5)</strong> above and extract the ZIP folder to your computer.</p>
         </div>
         <div class="step">
           <div class="step-num">2</div>
@@ -376,7 +376,7 @@
         <div class="step">
           <div class="step-num">4</div>
           <h4>Open Reels or Shorts</h4>
-          <p>Visit Instagram Reels or YouTube Shorts, click the extension icon to open the Side Panel, verify <code>v3.4</code>, and hit <strong>Start</strong>.</p>
+          <p>Visit Instagram Reels or YouTube Shorts, click the extension icon to open the Side Panel, verify <code>v3.5</code>, and hit <strong>Start</strong>.</p>
         </div>
       </div>
     </section>
@@ -387,8 +387,18 @@
       <div class="release-list">
         <div class="release-item">
           <div class="release-head">
-            <strong>v3.4 — Current Release</strong>
-            <span class="badge">v3.4</span>
+            <strong>v3.5 — Current Release</strong>
+            <span class="badge">v3.5</span>
+          </div>
+          <ul>
+            <li>Fixed video playback continuing after session completion using a strict MAIN-world <code>HTMLMediaElement.prototype.play</code> stop-lock, <code>#movie_player.pauseVideo()</code>, YouTube explicit Pause button clicking, and explicit-play-only unlock.</li>
+            <li>Replaced all default Hindi/Hinglish comments with 35 natural American English comments and automatic legacy-comment migration for existing installs.</li>
+          </ul>
+        </div>
+        <div class="release-item">
+          <div class="release-head">
+            <strong>v3.4</strong>
+            <span class="badge">Tag v3.4</span>
           </div>
           <ul>
             <li>Fixed video playback slowing down or stopping when switching to another browser tab using a persistent MV3 keep-alive port, 30s alarm backup, MAIN-world <code>hasFocus</code> + WebAudio anti-throttle keep-alive, <code>playbackRate = 1</code> enforcement, and instant background scroll advance.</li>
@@ -418,7 +428,7 @@
     </section>
 
     <footer>
-      Reels &amp; Shorts Auto-Engager v3.4 • <a href="https://github.com/Vikram-Bosak/instagram-reels-auto-engager" target="_blank" rel="noopener noreferrer" style="text-decoration:underline;">GitHub Repository</a> • <a href="./downloads/instagram-reels-auto-engager-v3.4.zip" download>Download ZIP</a>
+      Reels &amp; Shorts Auto-Engager v3.5 • <a href="https://github.com/Vikram-Bosak/instagram-reels-auto-engager" target="_blank" rel="noopener noreferrer" style="text-decoration:underline;">GitHub Repository</a> • <a href="./downloads/instagram-reels-auto-engager-v3.5.zip" download>Download ZIP</a>
     </footer>
   </div>
 </body>
