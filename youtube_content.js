@@ -4,7 +4,7 @@
   'use strict';
 
   const CURRENT_RUNTIME_ID = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id) ? chrome.runtime.id : 'yt-local';
-  const EXT_VERSION = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.5';
+  const EXT_VERSION = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.6';
   const prevInst = window.__ytShortsAutoEngagerInstance;
   if (prevInst && prevInst.runtimeId === CURRENT_RUNTIME_ID && prevInst.active) {
     console.log('[YouTube Shorts Auto-Engager] Already active in this tab.');
@@ -204,9 +204,105 @@
     return window.location.pathname.startsWith('/shorts');
   }
 
-  // --- FLOATING IN-PAGE HUD ---
+  // --- FLOATING IN-PAGE HUD (Draggable & Position-Saved) ---
+  const HUD_POS_KEY = 'yt_auto_hud_pos';
   let hudContainer = null;
   let hudEls = {};
+  let hudDragCleanup = null;
+
+  function applyClampedHudPosition(left, top) {
+    if (!hudContainer) return;
+    const rect = hudContainer.getBoundingClientRect();
+    const w = rect.width || hudContainer.offsetWidth || 240;
+    const h = rect.height || hudContainer.offsetHeight || 120;
+    const maxL = Math.max(8, window.innerWidth - w - 8);
+    const maxT = Math.max(8, window.innerHeight - h - 8);
+    const clampedL = Math.max(8, Math.min(maxL, Math.round(left)));
+    const clampedT = Math.max(8, Math.min(maxT, Math.round(top)));
+    hudContainer.style.bottom = 'auto';
+    hudContainer.style.right = 'auto';
+    hudContainer.style.left = `${clampedL}px`;
+    hudContainer.style.top = `${clampedT}px`;
+    return { left: clampedL, top: clampedT };
+  }
+
+  function makeHudDraggable() {
+    if (!hudContainer) return;
+    if (hudDragCleanup) {
+      hudDragCleanup();
+      hudDragCleanup = null;
+    }
+
+    let dragging = false;
+    let offsetX = 0;
+    let offsetY = 0;
+
+    const onPointerDown = (e) => {
+      if (!hudContainer || e.button !== 0) return;
+      if (e.target && e.target.closest && e.target.closest('button')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = hudContainer.getBoundingClientRect();
+      dragging = true;
+      offsetX = e.clientX - rect.left;
+      offsetY = e.clientY - rect.top;
+      hudContainer.style.cursor = 'grabbing';
+      hudContainer.style.transition = 'none';
+      applyClampedHudPosition(rect.left, rect.top);
+    };
+
+    const onPointerMove = (e) => {
+      if (!dragging || !hudContainer) return;
+      applyClampedHudPosition(e.clientX - offsetX, e.clientY - offsetY);
+    };
+
+    const endDrag = () => {
+      if (!dragging || !hudContainer) return;
+      dragging = false;
+      hudContainer.style.cursor = 'grab';
+      const rect = hudContainer.getBoundingClientRect();
+      const pos = applyClampedHudPosition(rect.left, rect.top);
+      try {
+        if (pos && chrome.storage && chrome.storage.local) {
+          chrome.storage.local.set({ [HUD_POS_KEY]: pos });
+        }
+      } catch (err) {}
+    };
+
+    const onResize = () => {
+      if (!hudContainer) return;
+      if (hudContainer.style.top && hudContainer.style.top !== 'auto') {
+        const rect = hudContainer.getBoundingClientRect();
+        applyClampedHudPosition(rect.left, rect.top);
+      }
+    };
+
+    hudContainer.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', endDrag);
+    window.addEventListener('pointercancel', endDrag);
+    window.addEventListener('resize', onResize);
+
+    hudDragCleanup = () => {
+      try { hudContainer && hudContainer.removeEventListener('pointerdown', onPointerDown); } catch (e) {}
+      try { window.removeEventListener('pointermove', onPointerMove); } catch (e) {}
+      try { window.removeEventListener('pointerup', endDrag); } catch (e) {}
+      try { window.removeEventListener('pointercancel', endDrag); } catch (e) {}
+      try { window.removeEventListener('resize', onResize); } catch (e) {}
+    };
+
+    try {
+      if (chrome.storage && chrome.storage.local) {
+        chrome.storage.local.get(HUD_POS_KEY, (res) => {
+          if (instanceDestroyed || !hudContainer) return;
+          const pos = res && res[HUD_POS_KEY];
+          if (pos && Number.isFinite(pos.left) && Number.isFinite(pos.top)) {
+            applyClampedHudPosition(pos.left, pos.top);
+          }
+        });
+      }
+    } catch (e) {}
+  }
 
   function ensureHud() {
     if (!isOnShortsPage()) {
@@ -221,6 +317,7 @@
     try {
       hudContainer = document.createElement('div');
       hudContainer.id = 'yt-shorts-auto-engager-hud';
+      hudContainer.title = 'Drag to move anywhere';
       Object.assign(hudContainer.style, {
         position: 'fixed',
         bottom: '20px',
@@ -236,13 +333,15 @@
         fontSize: '12px',
         boxShadow: '0 8px 32px rgba(0,0,0,0.5)',
         minWidth: '230px',
-        pointerEvents: 'none',
-        transition: 'transform 0.2s ease'
+        pointerEvents: 'auto',
+        cursor: 'grab',
+        userSelect: 'none',
+        touchAction: 'none'
       });
 
       hudContainer.innerHTML = `
         <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; border-bottom:1px solid #333; padding-bottom:6px;">
-          <strong style="color:#ff4b4b;">▶️ Shorts Engager ${EXT_VERSION}</strong>
+          <strong style="color:#ff4b4b;"><span style="opacity:0.6; color:#9ca3af; margin-right:4px;">⋮⋮</span>▶️ Shorts Engager ${EXT_VERSION}</strong>
           <div style="display:flex; align-items:center; gap:6px;">
             <button id="ytHudPauseBtn" type="button" style="display:none; pointer-events:auto; cursor:pointer; background:#f59e0b; color:#111; border:none; border-radius:999px; padding:2px 8px; font-size:10px; font-weight:700;">⏸ Pause</button>
             <span id="ytHudTimer" style="font-size:11px; color:#10b981; font-weight:700;">--:--</span>
@@ -278,6 +377,7 @@
           } catch (err) {}
         });
       }
+      makeHudDraggable();
       updateHudCounts();
     } catch (e) {}
   }
@@ -2063,6 +2163,10 @@
     }
     deactivateKeepAlive();
     releasePauseLock();
+    if (hudDragCleanup) {
+      hudDragCleanup();
+      hudDragCleanup = null;
+    }
     try { chrome.runtime.onMessage.removeListener(onMessageListener); } catch (e) {}
     try { chrome.storage.onChanged.removeListener(onStorageChangeListener); } catch (e) {}
     try { window.removeEventListener('yt-navigate-finish', onYtNavigateListener); } catch (e) {}

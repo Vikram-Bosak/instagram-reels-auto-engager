@@ -4,7 +4,14 @@ Every release is tagged in Git so you can easily inspect changes or restore/reve
 
 ---
 
-## v3.5 (Current)
+## v3.6 (Current)
+- **Movable / Draggable Floating Stats HUD (`content.js`, `youtube_content.js`)**:
+  - Made the in-page floating stats pop-up box (`#ig-auto-engager-hud` and `#yt-shorts-auto-engager-hud`) freely draggable anywhere on the screen (`cursor: grab` / `⋮⋮` drag handle) so it never hides video content or timers.
+  - Added automatic viewport clamping (including window resize) and persistent position storage (`ig_auto_hud_pos`, `yt_auto_hud_pos` in `chrome.storage.local`) while keeping the inline `⏸ Pause` / `▶ Resume` button clickable.
+
+---
+
+## v3.5 (Tag `v3.5` — `2507873`)
 - **Fix: Video Still Playing After Session Completion**:
   - Added a `MAIN`-world media playback lock (`window.__autoEngagerStopLock`) inside `setTabKeepAlive(tabId, 'stop-lock')` in `background.js` that guards `HTMLMediaElement.prototype.play`, calls YouTube `#movie_player.pauseVideo()`, and mutes/pauses all `<video>`/`<audio>` elements immediately on session expiry or Stop.
   - Added `clickExplicitPauseIfPlaying()` to `youtube_content.js`, removed the `isOnShortsPage()` gate around `activatePauseLock()` in `stop()`, and added `canplay` / `loadeddata` capture listeners so newly buffered Reels/Shorts cannot auto-play after a session completes.

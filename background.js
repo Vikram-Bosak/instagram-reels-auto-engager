@@ -1,7 +1,7 @@
 // Background Service Worker for Instagram Reels & YouTube Shorts Auto-Engager
 // Handles state management, session timer auto-stop, safety limits, stats, and side-panel integration.
 
-const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.5';
+const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.6';
 
 const STORAGE_KEYS = {
   SETTINGS: 'ig_auto_settings',
