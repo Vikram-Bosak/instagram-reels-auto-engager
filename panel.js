@@ -5,8 +5,15 @@ document.addEventListener('DOMContentLoaded', () => {
   const statusBadge = document.getElementById('statusBadge');
   const versionBadge = document.getElementById('versionBadge');
   const hint = document.getElementById('hint');
-  const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.6';
+  const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.7';
   if (versionBadge) versionBadge.textContent = EXT_VERSION;
+
+  // Keyword Niche Warm-Up elements
+  const nicheKeyword = document.getElementById('nicheKeyword');
+  const launchKeywordBtn = document.getElementById('launchKeywordBtn');
+  const launchYoutube = document.getElementById('launchYoutube');
+  const launchInstagram = document.getElementById('launchInstagram');
+  const launchTiktok = document.getElementById('launchTiktok');
 
   // Session Timer elements
   const countdownBadge = document.getElementById('countdownBadge');
@@ -235,6 +242,10 @@ document.addEventListener('DOMContentLoaded', () => {
       followHourlyMax.value = orDefault(settings.followHourlyMax, 15);
       commentHourlyMax.value = orDefault(settings.commentHourlyMax, 30);
       blacklist.value = (settings.blacklist || []).join(', ');
+      if (nicheKeyword) nicheKeyword.value = settings.nicheKeyword || '';
+      if (launchYoutube) launchYoutube.checked = settings.launchYoutube !== false;
+      if (launchInstagram) launchInstagram.checked = settings.launchInstagram !== false;
+      if (launchTiktok) launchTiktok.checked = settings.launchTiktok !== false;
 
       renderCommentRows(settings.commentTexts || []);
       updateCommentNote();
@@ -289,7 +300,11 @@ document.addEventListener('DOMContentLoaded', () => {
       followHourlyMax: intOr(followHourlyMax, 15),
       commentHourlyMax: intOr(commentHourlyMax, 30),
       blacklist: blacklist.value.split(',').map(s => s.trim()).filter(Boolean),
-      commentTexts: commentRowValues()
+      commentTexts: commentRowValues(),
+      nicheKeyword: nicheKeyword ? nicheKeyword.value.trim() : '',
+      launchYoutube: launchYoutube ? launchYoutube.checked : true,
+      launchInstagram: launchInstagram ? launchInstagram.checked : true,
+      launchTiktok: launchTiktok ? launchTiktok.checked : true
     };
   }
 
@@ -576,18 +591,20 @@ document.addEventListener('DOMContentLoaded', () => {
       // Flush any unsaved settings from the UI before starting/stopping
       await flushSaveSettings();
 
-      // Find all Instagram and YouTube tabs
+      // Find all Instagram, YouTube, and TikTok tabs
       const tabs = await chrome.tabs.query({
         url: [
           'https://*.instagram.com/*',
           'https://instagram.com/*',
           'https://*.youtube.com/*',
-          'https://youtube.com/*'
+          'https://youtube.com/*',
+          'https://*.tiktok.com/*',
+          'https://tiktok.com/*'
         ]
       });
 
       if (starting && tabs.length === 0) {
-        showHint('⚠️ Instagram या YouTube खुला नहीं है। कृपया instagram.com/reels या youtube.com/shorts खोलें और फिर Start दबाएँ।');
+        showHint('⚠️ YouTube, Instagram या TikTok खुला नहीं है। ऊपर कीवर्ड डालकर "Open & Start" दबाएँ या साइट खोलें।');
         return;
       }
 
@@ -599,13 +616,47 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         await refreshState();
         if (starting) {
-          showHint(`🚀 सेशन शुरू! ठीक ${response.durationMins || 15} मिनट बाद यह अपने आप बंद हो जाएगा।`);
+          const count = Array.isArray(response.activeTabIds) ? response.activeTabIds.length : 1;
+          showHint(`🚀 सेशन शुरू (${count} प्लेटफॉर्म टैब)! ठीक ${response.durationMins || 15} मिनट बाद बंद होगा।`);
         } else {
           showHint('⏹️ ऑटोमेशन रोक दिया गया है।');
         }
       }
     } catch (e) {
       console.error('Toggle error:', e);
+      showHint('Error: ' + e.message);
+    }
+  }
+
+  async function launchKeywordWarmup() {
+    try {
+      clearHint();
+      const kw = nicheKeyword ? nicheKeyword.value.trim() : '';
+      const platforms = {
+        youtube: launchYoutube ? launchYoutube.checked : true,
+        instagram: launchInstagram ? launchInstagram.checked : true,
+        tiktok: launchTiktok ? launchTiktok.checked : true
+      };
+      if (!platforms.youtube && !platforms.instagram && !platforms.tiktok) {
+        showHint('⚠️ कम से कम एक प्लेटफॉर्म (YouTube, Instagram या TikTok) चुनें।');
+        return;
+      }
+      await flushSaveSettings();
+      const response = await chrome.runtime.sendMessage({
+        type: 'LAUNCH_KEYWORD_WARMUP',
+        keyword: kw,
+        platforms
+      });
+      if (response && response.isRunning) {
+        loggedStats = { reelsWatched: 0, liked: 0, saved: 0, followed: 0, commented: 0 };
+        lastLogsSignature = '';
+        await refreshState();
+        const names = (response.launchedPlatforms || []).join(', ');
+        const kwText = kw ? `"${kw}"` : 'Default Feed';
+        showHint(`🚀 ${kwText} अब ${names} पर खुलकर ऑटो-वार्म अप शुरू हो गया है!`);
+      }
+    } catch (e) {
+      console.error('Keyword launch error:', e);
       showHint('Error: ' + e.message);
     }
   }
@@ -641,6 +692,11 @@ document.addEventListener('DOMContentLoaded', () => {
       const code = ytMatch[1].length > 10 ? ytMatch[1].slice(0, 10) + '…' : ytMatch[1];
       return `🔗 YT:${code}`;
     }
+    const ttMatch = url.match(/tiktok\.com\/@[^/]+\/video\/(\d+)/i);
+    if (ttMatch && ttMatch[1]) {
+      const code = ttMatch[1].length > 10 ? ttMatch[1].slice(0, 10) + '…' : ttMatch[1];
+      return `🔗 TT:${code}`;
+    }
     return '🔗 Open Video';
   }
 
@@ -671,7 +727,7 @@ document.addEventListener('DOMContentLoaded', () => {
         row.appendChild(detail);
       }
 
-      if (entry.url && /^https:\/\/((www|m)\.)?(instagram\.com|youtube\.com)\//i.test(entry.url)) {
+      if (entry.url && /^https:\/\/((www|m|vm)\.)?(instagram\.com|youtube\.com|tiktok\.com)\//i.test(entry.url)) {
         const link = document.createElement('a');
         link.className = 'log-link';
         link.href = entry.url;
@@ -741,6 +797,19 @@ document.addEventListener('DOMContentLoaded', () => {
   // Event Listeners
   masterToggle.addEventListener('click', toggleRun);
   if (pauseToggle) pauseToggle.addEventListener('click', togglePause);
+  if (launchKeywordBtn) launchKeywordBtn.addEventListener('click', launchKeywordWarmup);
+  if (nicheKeyword) {
+    nicheKeyword.addEventListener('input', saveSettings);
+    nicheKeyword.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        launchKeywordWarmup();
+      }
+    });
+  }
+  if (launchYoutube) launchYoutube.addEventListener('change', saveSettings);
+  if (launchInstagram) launchInstagram.addEventListener('change', saveSettings);
+  if (launchTiktok) launchTiktok.addEventListener('change', saveSettings);
 
   minWatchPercent.addEventListener('input', () => {
     updateWatchSummary();

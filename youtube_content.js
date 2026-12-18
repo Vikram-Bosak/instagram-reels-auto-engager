@@ -4,7 +4,7 @@
   'use strict';
 
   const CURRENT_RUNTIME_ID = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id) ? chrome.runtime.id : 'yt-local';
-  const EXT_VERSION = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.6';
+  const EXT_VERSION = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.7';
   const prevInst = window.__ytShortsAutoEngagerInstance;
   if (prevInst && prevInst.runtimeId === CURRENT_RUNTIME_ID && prevInst.active) {
     console.log('[YouTube Shorts Auto-Engager] Already active in this tab.');
@@ -135,11 +135,13 @@
   }
 
   async function isAuthorizedTab(stateOrPayload) {
-    const targetId = stateOrPayload && stateOrPayload.activeTabId;
-    if (!targetId) return true;
+    const ids = stateOrPayload && Array.isArray(stateOrPayload.activeTabIds) && stateOrPayload.activeTabIds.length
+      ? stateOrPayload.activeTabIds
+      : (stateOrPayload && stateOrPayload.activeTabId ? [stateOrPayload.activeTabId] : []);
+    if (!ids.length) return true;
     const myId = await getMyTabId();
     if (!myId) return true;
-    return myId === targetId;
+    return ids.includes(myId);
   }
 
   async function getState() {
@@ -1334,6 +1336,47 @@
     return randomDelay(Math.min(a, b), Math.max(a, b));
   }
 
+  // --- AUTO-ENTER SHORTS FROM KEYWORD SEARCH / HOME ---
+  let ytSearchEntryAttempts = 0;
+
+  async function enterShortsFromPage(token) {
+    const path = window.location.pathname.toLowerCase();
+    // On YouTube search results, click Shorts filter chip if present and not selected
+    if (path.startsWith('/results')) {
+      for (const chip of document.querySelectorAll('yt-chip-cloud-chip-renderer, tp-yt-paper-tab, [role="tab"]')) {
+        if (!isElementVisible(chip)) continue;
+        const txt = (chip.innerText || chip.textContent || '').trim().toLowerCase();
+        const isSel = chip.hasAttribute('selected') || chip.getAttribute('aria-selected') === 'true';
+        if ((txt === 'shorts' || txt === 'शॉर्ट्स') && !isSel) {
+          syntheticClick(chip);
+          await waitWithToken(1200, token);
+          break;
+        }
+      }
+    }
+
+    const shortLinks = Array.from(document.querySelectorAll(
+      '#contents a[href*="/shorts/"], ytd-reel-item-renderer a[href*="/shorts/"], ytm-shorts-lockup-view-model a[href*="/shorts/"], ytd-video-renderer a[href*="/shorts/"], a[href*="/shorts/"]'
+    )).filter(a => {
+      if (!isElementVisible(a)) return false;
+      const href = a.getAttribute('href') || '';
+      return /\/shorts\/[A-Za-z0-9_-]{6,}/i.test(href);
+    });
+
+    if (shortLinks.length > 0) {
+      hudLog('info', 'Opening keyword Short...');
+      syntheticClick(shortLinks[0]);
+      for (let i = 0; i < 12 && isAlive(token); i++) {
+        await waitWithToken(250, token);
+        if (isOnShortsPage()) {
+          ytSearchEntryAttempts = 0;
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   // --- PROCESS SINGLE SHORT ---
   async function processShort(token) {
     if (!isAlive(token)) return false;
@@ -1347,10 +1390,24 @@
 
     if (!isOnShortsPage()) {
       ensureHud();
-      await waitWithToken(3000, token);
+      const entered = await enterShortsFromPage(token);
+      if (entered && isAlive(token)) {
+        loopTimeout = setTimeout(() => processShort(token), 500);
+        return false;
+      }
+      ytSearchEntryAttempts++;
+      if (ytSearchEntryAttempts >= 3) {
+        ytSearchEntryAttempts = 0;
+        await sendLog('info', 'No Shorts card found on page — opening YouTube Shorts feed', window.location.href);
+        window.location.href = 'https://www.youtube.com/shorts/';
+        return false;
+      }
+      await waitWithToken(2000, token);
       if (isAlive(token)) loopTimeout = setTimeout(() => processShort(token), 300);
       return false;
     }
+
+    ytSearchEntryAttempts = 0;
 
     const settings = await getSettings();
     let container = getActiveShortContainer();
@@ -1896,7 +1953,7 @@
   async function start(payload) {
     if (isRunning && !isPaused) return;
     const st = await getState();
-    const allowed = await isAuthorizedTab(payload && payload.activeTabId ? payload : st);
+    const allowed = await isAuthorizedTab(payload && (payload.activeTabIds || payload.activeTabId) ? payload : st);
     if (!allowed) return;
 
     const alreadyPausedInState = !!(payload && payload.isPaused) || (!!st.isPaused && !(payload && payload.type === 'START'));
@@ -2010,7 +2067,7 @@
 
   async function resumeSession(payload) {
     const st = await getState();
-    const allowed = await isAuthorizedTab(payload && payload.activeTabId ? payload : st);
+    const allowed = await isAuthorizedTab(payload && (payload.activeTabIds || payload.activeTabId) ? payload : st);
     if (!allowed) return;
 
     if (!isRunning) {

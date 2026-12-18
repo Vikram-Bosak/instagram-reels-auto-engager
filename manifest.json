@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "Instagram Reels & YouTube Shorts Auto-Engager",
-  "version": "3.6.0",
-  "version_name": "v3.6",
-  "description": "Automates scrolling, liking, saving, following/subscribing, and commenting on Instagram Reels and YouTube Shorts with rate limits and human-like pacing.",
+  "name": "Instagram Reels, YouTube Shorts & TikTok Auto-Engager",
+  "version": "3.7.0",
+  "version_name": "v3.7",
+  "description": "Automates keyword search, scrolling, liking, saving, following/subscribing, and commenting across Instagram Reels, YouTube Shorts, and TikTok simultaneously.",
   "permissions": [
     "storage",
     "scripting",
@@ -15,7 +15,9 @@
     "https://*.instagram.com/*",
     "https://instagram.com/*",
     "https://*.youtube.com/*",
-    "https://youtube.com/*"
+    "https://youtube.com/*",
+    "https://*.tiktok.com/*",
+    "https://tiktok.com/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -25,7 +27,7 @@
     "128": "icons/icon128.png"
   },
   "action": {
-    "default_title": "Reels & Shorts Auto-Engager",
+    "default_title": "Reels, Shorts & TikTok Auto-Engager",
     "default_icon": {
       "48": "icons/icon48.png",
       "128": "icons/icon128.png"
@@ -46,6 +48,14 @@
         "https://youtube.com/*"
       ],
       "js": ["youtube_content.js"],
+      "run_at": "document_end"
+    },
+    {
+      "matches": [
+        "https://*.tiktok.com/*",
+        "https://tiktok.com/*"
+      ],
+      "js": ["tiktok_content.js"],
       "run_at": "document_end"
     }
   ],

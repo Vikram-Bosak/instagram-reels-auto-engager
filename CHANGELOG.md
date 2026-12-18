@@ -4,7 +4,17 @@ Every release is tagged in Git so you can easily inspect changes or restore/reve
 
 ---
 
-## v3.6 (Current)
+## v3.7 (Current)
+- **Full 3-Platform Simultaneous Warm-Up (YouTube Shorts + Instagram Reels + TikTok)**:
+  - Added full **TikTok** automation (`tiktok_content.js`) with Like, Save/Favorite, Follow, Comment, watch pacing, random gaps, blacklist, Captcha/safety block auto-stop, draggable HUD (`#tt-auto-engager-hud`), background tab keep-alive, and session-end pause lock.
+  - Replaced single-tab `activeTabId` exclusion in `background.js` with per-platform `activeTabIds` (`pickTargetTabIds()` picks 1 YouTube + 1 Instagram + 1 TikTok tab simultaneously) so warming up all 3 platforms in the same browser no longer stops Instagram or TikTok when YouTube is running.
+- **One-Click Niche Keyword Launcher (`🎯 Keyword Niche Warm-Up`)**:
+  - Added `#nicheKeyword`, platform checkboxes (`YouTube Shorts`, `Instagram Reels`, `TikTok`), and `🚀 Open & Start` (`LAUNCH_KEYWORD_WARMUP`) in `panel.html` / `panel.js` / `background.js`.
+  - Entering a keyword and clicking **Open & Start** opens/updates that topic across all selected platforms and automatically clicks into Shorts (`youtube_content.js`), Reels (`content.js`), and TikTok videos (`tiktok_content.js`) to begin playing and engaging hands-free.
+
+---
+
+## v3.6 (Tag `v3.6` — `1e03969`)
 - **Movable / Draggable Floating Stats HUD (`content.js`, `youtube_content.js`)**:
   - Made the in-page floating stats pop-up box (`#ig-auto-engager-hud` and `#yt-shorts-auto-engager-hud`) freely draggable anywhere on the screen (`cursor: grab` / `⋮⋮` drag handle) so it never hides video content or timers.
   - Added automatic viewport clamping (including window resize) and persistent position storage (`ig_auto_hud_pos`, `yt_auto_hud_pos` in `chrome.storage.local`) while keeping the inline `⏸ Pause` / `▶ Resume` button clickable.

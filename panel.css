@@ -136,6 +136,67 @@ header h1 {
   text-align: center;
 }
 
+.keyword-box {
+  border: 1px solid rgba(240, 148, 51, 0.35);
+}
+
+.keyword-input-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 8px;
+}
+
+.keyword-input-row input {
+  flex: 1;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid #3a3a3a;
+  background: #141414;
+  color: #fff;
+  font-size: 13px;
+}
+
+.launch-kw-btn {
+  padding: 10px 14px;
+  border: none;
+  border-radius: 8px;
+  background: linear-gradient(45deg, #10b981, #059669);
+  color: #fff;
+  font-weight: 700;
+  font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: opacity 0.2s, transform 0.1s;
+}
+.launch-kw-btn:hover { opacity: 0.9; }
+.launch-kw-btn:active { transform: scale(0.97); }
+
+.platform-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.platform-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: #262626;
+  border: 1px solid #3a3a3a;
+  font-size: 12px;
+  color: #e5e7eb;
+  cursor: pointer;
+}
+.platform-pill input {
+  accent-color: #10b981;
+  cursor: pointer;
+}
+
 .settings-group, .stats-group, .log-group {
   background: #1e1e1e;
   border-radius: 12px;

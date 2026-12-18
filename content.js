@@ -4,7 +4,7 @@
   'use strict';
 
   const CURRENT_RUNTIME_ID = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id) ? chrome.runtime.id : 'ig-local';
-  const EXT_VERSION = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.6';
+  const EXT_VERSION = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.7';
   const prevInst = window.__igAutoEngagerInstance;
   if (prevInst && prevInst.runtimeId === CURRENT_RUNTIME_ID && prevInst.active) {
     console.log('[Instagram Reels Auto-Engager] Already active in this tab.');
@@ -135,11 +135,13 @@
   }
 
   async function isAuthorizedTab(stateOrPayload) {
-    const targetId = stateOrPayload && stateOrPayload.activeTabId;
-    if (!targetId) return true;
+    const ids = stateOrPayload && Array.isArray(stateOrPayload.activeTabIds) && stateOrPayload.activeTabIds.length
+      ? stateOrPayload.activeTabIds
+      : (stateOrPayload && stateOrPayload.activeTabId ? [stateOrPayload.activeTabId] : []);
+    if (!ids.length) return true;
     const myId = await getMyTabId();
     if (!myId) return true;
-    return myId === targetId;
+    return ids.includes(myId);
   }
 
   async function getState() {
@@ -1119,12 +1121,21 @@
       }
     }
 
-    // Method 2: ArrowDown key
+    // Method 2: ArrowDown (or ArrowRight inside Explore/Search modal dialogs)
+    if (document.querySelector('div[role="dialog"]')) {
+      dispatchKey('ArrowRight', 39);
+      const movedByRight = await waitUntilAdvanced(1400);
+      if (movedByRight || !isAlive(token)) {
+        await waitWithToken(350, token);
+        return didAdvance() || movedByRight;
+      }
+    }
+
     dispatchKey('ArrowDown', 40);
     const movedByKey = await waitUntilAdvanced(1500);
     if (movedByKey || !isAlive(token)) {
       await waitWithToken(350, token);
-      return true;
+      return didAdvance() || movedByKey;
     }
 
     // Method 3: Scrollable container & window scroll first (instant when tab hidden to avoid rAF throttling)
@@ -1439,6 +1450,48 @@
     return randomDelay(Math.min(a, b), Math.max(a, b));
   }
 
+  // --- AUTO-ENTER REELS FROM KEYWORD SEARCH / EXPLORE / HOME ---
+  let igSearchEntryAttempts = 0;
+
+  async function enterReelFromExploreOrSearch(token) {
+    const path = window.location.pathname.toLowerCase();
+    // Click Reels filter tab on search/explore if present
+    for (const tab of document.querySelectorAll('[role="tab"], main a[href*="/reels/"]')) {
+      if (!isElementVisible(tab)) continue;
+      const t = (tab.innerText || tab.textContent || '').trim().toLowerCase();
+      if ((t === 'reels' || t === 'रील्स') && tab.getAttribute('aria-selected') !== 'true') {
+        syntheticClick(tab);
+        await waitWithToken(1000, token);
+        break;
+      }
+    }
+
+    const reelLinks = Array.from(document.querySelectorAll(
+      'main a[href*="/reel/"], main a[href*="/p/"], a[href*="/reel/"]'
+    )).filter(a => isElementVisible(a) && !a.closest('nav'));
+
+    if (reelLinks.length > 0 && (path.includes('/explore') || path.includes('/search') || path.includes('/tags'))) {
+      hudLog('info', 'Opening keyword reel...');
+      syntheticClick(reelLinks[0]);
+      for (let i = 0; i < 10 && isAlive(token); i++) {
+        await waitWithToken(300, token);
+        if (findVisibleVideo()) {
+          igSearchEntryAttempts = 0;
+          return true;
+        }
+      }
+    }
+
+    // If on home feed without reels player, click Reels nav link as fallback
+    const reelsNav = Array.from(document.querySelectorAll('a[href="/reels/"], a[href^="/reels/"]')).find(isElementVisible);
+    if (reelsNav && igSearchEntryAttempts >= 2) {
+      syntheticClick(reelsNav);
+      await waitWithToken(1200, token);
+      return true;
+    }
+    return false;
+  }
+
   // --- PROCESS SINGLE REEL ---
   async function processReel(token) {
     if (!isAlive(token)) return false;
@@ -1462,10 +1515,22 @@
     if (!isAlive(token)) return false;
 
     if (!video) {
+      const entered = await enterReelFromExploreOrSearch(token);
+      if (entered) {
+        if (isAlive(token)) loopTimeout = setTimeout(() => processReel(token), 500);
+        return false;
+      }
+      igSearchEntryAttempts++;
       if (!isOnReelsPage()) {
-        hudSetStatus('Open instagram.com/reels/', 'stopped');
-        hudLog('warn', 'Waiting for Reels video...');
-        await waitWithToken(3000, token);
+        if (igSearchEntryAttempts >= 3) {
+          igSearchEntryAttempts = 0;
+          await sendLog('info', 'Opening Instagram Reels feed', window.location.href);
+          window.location.href = 'https://www.instagram.com/reels/';
+          return false;
+        }
+        hudSetStatus('Opening Reels...', 'running');
+        hudLog('info', 'Locating Reels video...');
+        await waitWithToken(2000, token);
         if (isAlive(token)) loopTimeout = setTimeout(() => processReel(token), 200);
         return false;
       }
@@ -1483,6 +1548,7 @@
       return false;
     }
 
+    igSearchEntryAttempts = 0;
     ensureActiveVideoPlaying();
 
     // Wait briefly for video.duration metadata if not yet ready
@@ -1924,7 +1990,7 @@
   async function start(payload) {
     if (isRunning && !isPaused) return;
     const st = await getState();
-    const allowed = await isAuthorizedTab(payload && payload.activeTabId ? payload : st);
+    const allowed = await isAuthorizedTab(payload && (payload.activeTabIds || payload.activeTabId) ? payload : st);
     if (!allowed) return;
 
     const alreadyPausedInState = !!(payload && payload.isPaused) || (!!st.isPaused && !(payload && payload.type === 'START'));
@@ -2032,7 +2098,7 @@
 
   async function resumeSession(payload) {
     const st = await getState();
-    const allowed = await isAuthorizedTab(payload && payload.activeTabId ? payload : st);
+    const allowed = await isAuthorizedTab(payload && (payload.activeTabIds || payload.activeTabId) ? payload : st);
     if (!allowed) return;
 
     if (!isRunning) {

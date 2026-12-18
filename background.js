@@ -1,7 +1,7 @@
 // Background Service Worker for Instagram Reels & YouTube Shorts Auto-Engager
 // Handles state management, session timer auto-stop, safety limits, stats, and side-panel integration.
 
-const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.6';
+const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.7';
 
 const STORAGE_KEYS = {
   SETTINGS: 'ig_auto_settings',
@@ -107,7 +107,11 @@ const DEFAULT_SETTINGS = {
   commentHourlyMax: 30,
 
   blacklist: [],
-  commentTexts: PREBUILT_COMMENTS
+  commentTexts: PREBUILT_COMMENTS,
+  nicheKeyword: '',
+  launchYoutube: true,
+  launchInstagram: true,
+  launchTiktok: true
 };
 
 const DEFAULT_STATS = {
@@ -233,7 +237,7 @@ async function readLogs() {
 
 async function appendLog(action, detail, url) {
   const logs = await readLogs();
-  const safeUrl = (typeof url === 'string' && /^https:\/\/((www|m)\.)?(instagram\.com|youtube\.com)\//i.test(url)) ? url : '';
+  const safeUrl = (typeof url === 'string' && /^https:\/\/((www|m|vm)\.)?(instagram\.com|youtube\.com|tiktok\.com)\//i.test(url)) ? url : '';
   logs.unshift({
     id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     ts: Date.now(),
@@ -396,7 +400,37 @@ function updateStats(actionType) {
 
 const IG_TAB_URLS = ['https://*.instagram.com/*', 'https://instagram.com/*'];
 const YT_TAB_URLS = ['https://*.youtube.com/*', 'https://youtube.com/*'];
-const ALL_TARGET_URLS = [...IG_TAB_URLS, ...YT_TAB_URLS];
+const TT_TAB_URLS = ['https://*.tiktok.com/*', 'https://tiktok.com/*'];
+const ALL_TARGET_URLS = [...IG_TAB_URLS, ...YT_TAB_URLS, ...TT_TAB_URLS];
+
+function getPlatformForUrl(url) {
+  if (typeof url !== 'string') return null;
+  if (/^https:\/\/([^/]+\.)?youtube\.com\//i.test(url)) return 'youtube';
+  if (/^https:\/\/([^/]+\.)?instagram\.com\//i.test(url)) return 'instagram';
+  if (/^https:\/\/([^/]+\.)?tiktok\.com\//i.test(url)) return 'tiktok';
+  return null;
+}
+
+function buildKeywordUrlForPlatform(platform, keyword) {
+  const clean = String(keyword || '').trim();
+  const q = encodeURIComponent(clean);
+  if (platform === 'youtube') {
+    return clean
+      ? `https://www.youtube.com/results?search_query=${q}&sp=EgIYAQ%3D%3D`
+      : 'https://www.youtube.com/shorts/';
+  }
+  if (platform === 'instagram') {
+    return clean
+      ? `https://www.instagram.com/explore/search/keyword/?q=${q}`
+      : 'https://www.instagram.com/reels/';
+  }
+  if (platform === 'tiktok') {
+    return clean
+      ? `https://www.tiktok.com/search/video?q=${q}`
+      : 'https://www.tiktok.com/foryou';
+  }
+  return '';
+}
 
 async function setTabKeepAlive(tabId, modeOrEnabled) {
   if (!tabId || !chrome.scripting || !chrome.scripting.executeScript) return;
@@ -557,13 +591,16 @@ async function broadcastState(overrideType = null) {
   const isRunning = stateObj.isRunning || false;
   const isPaused = stateObj.isPaused || false;
   const activeTabId = stateObj.activeTabId || null;
+  const activeTabIds = Array.isArray(stateObj.activeTabIds) && stateObj.activeTabIds.length
+    ? stateObj.activeTabIds
+    : (activeTabId ? [activeTabId] : []);
   const settings = { ...DEFAULT_SETTINGS, ...(stored[STORAGE_KEYS.SETTINGS] || {}) };
   const stopReason = stateObj.reason || '';
   const shouldStopLock = !isRunning && !!stopReason;
 
   const tabs = await chrome.tabs.query({ url: ALL_TARGET_URLS });
   for (const tab of tabs) {
-    const shouldRunHere = isRunning && (!activeTabId || tab.id === activeTabId);
+    const shouldRunHere = isRunning && (activeTabIds.length === 0 || activeTabIds.includes(tab.id));
     let msgType = 'STOP';
     if (shouldRunHere) {
       msgType = overrideType || (isPaused ? 'PAUSE' : 'START');
@@ -579,6 +616,8 @@ async function broadcastState(overrideType = null) {
       stopLock: !shouldRunHere && shouldStopLock,
       reason: stopReason || null,
       activeTabId,
+      activeTabIds,
+      nicheKeyword: stateObj.nicheKeyword || settings.nicheKeyword || '',
       startedAt: stateObj.startedAt || null,
       sessionEndAt: stateObj.sessionEndAt || null,
       pausedRemainingMs: stateObj.pausedRemainingMs || null,
@@ -587,19 +626,30 @@ async function broadcastState(overrideType = null) {
   }
 }
 
-async function pickTargetTabId() {
-  const isTargetUrl = (u) => typeof u === 'string' && /^https:\/\/([^/]+\.)?(instagram\.com|youtube\.com)\//i.test(u);
+async function pickTargetTabIds() {
+  const chosen = [];
   try {
     const activeTabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-    const activeTarget = activeTabs.find(t => t.id && isTargetUrl(t.url));
-    if (activeTarget) return activeTarget.id;
-
     const allTabs = await chrome.tabs.query({ url: ALL_TARGET_URLS });
-    const preferred = allTabs.find(t => t.id && /\/(reels|reel|shorts)/i.test(t.url || '')) || allTabs[0];
-    return preferred ? preferred.id : null;
-  } catch (e) {
-    return null;
-  }
+    for (const platform of ['youtube', 'instagram', 'tiktok']) {
+      const activeMatch = activeTabs.find(t => t.id && getPlatformForUrl(t.url) === platform);
+      if (activeMatch) {
+        chosen.push(activeMatch.id);
+        continue;
+      }
+      const platformTabs = allTabs.filter(t => t.id && getPlatformForUrl(t.url) === platform);
+      if (platformTabs.length) {
+        const preferred = platformTabs.find(t => /\/(reels|reel|shorts|explore|search|video|foryou)/i.test(t.url || '')) || platformTabs[0];
+        if (preferred && preferred.id) chosen.push(preferred.id);
+      }
+    }
+  } catch (e) {}
+  return chosen;
+}
+
+async function pickTargetTabId() {
+  const ids = await pickTargetTabIds();
+  return ids.length ? ids[0] : null;
 }
 
 async function broadcastSettings(settings) {
@@ -639,9 +689,12 @@ async function checkSessionExpiry() {
       await broadcastState();
       return;
     }
-    if (currState.activeTabId) {
-      setTabKeepAlive(currState.activeTabId, true);
-      chrome.tabs.sendMessage(currState.activeTabId, { type: 'KEEP_ALIVE_PING' }).catch(() => {});
+    const targetIds = Array.isArray(currState.activeTabIds) && currState.activeTabIds.length
+      ? currState.activeTabIds
+      : (currState.activeTabId ? [currState.activeTabId] : []);
+    for (const tid of targetIds) {
+      setTabKeepAlive(tid, 'keep-alive');
+      chrome.tabs.sendMessage(tid, { type: 'KEEP_ALIVE_PING' }).catch(() => {});
     }
   }
 }
@@ -769,7 +822,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
         const currStats = { ...DEFAULT_STATS, ...(storedState[STORAGE_KEYS.STATS] || {}) };
         const willPause = !currState.isPaused;
-        const activeTabId = currState.activeTabId || await pickTargetTabId();
+        const activeTabIds = Array.isArray(currState.activeTabIds) && currState.activeTabIds.length
+          ? currState.activeTabIds
+          : (currState.activeTabId ? [currState.activeTabId] : await pickTargetTabIds());
+        const activeTabId = currState.activeTabId || activeTabIds[0] || null;
 
         if (willPause) {
           const remainingMs = Math.max(1000, (currState.sessionEndAt || Date.now()) - Date.now());
@@ -785,6 +841,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               isRunning: true,
               isPaused: true,
               activeTabId,
+              activeTabIds,
               sessionEndAt: null,
               pausedRemainingMs: remainingMs,
               reason: 'paused'
@@ -808,6 +865,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               isRunning: true,
               isPaused: false,
               activeTabId,
+              activeTabIds,
               sessionEndAt: newEndAt,
               pausedRemainingMs: null,
               reason: null
@@ -819,6 +877,96 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           sendResponse({ isRunning: true, isPaused: false, sessionEndAt: newEndAt });
         }
       }
+      else if (message.type === 'LAUNCH_KEYWORD_WARMUP') {
+        const keyword = String(message.keyword || '').trim();
+        const reqPlatforms = message.platforms || {};
+        const useYt = reqPlatforms.youtube !== false;
+        const useIg = reqPlatforms.instagram !== false;
+        const useTt = reqPlatforms.tiktok !== false;
+        const chosenPlatforms = [];
+        if (useYt) chosenPlatforms.push('youtube');
+        if (useIg) chosenPlatforms.push('instagram');
+        if (useTt) chosenPlatforms.push('tiktok');
+        if (!chosenPlatforms.length) chosenPlatforms.push('youtube', 'instagram', 'tiktok');
+
+        const existingSettings = await getSettings();
+        const updatedSettings = {
+          ...existingSettings,
+          nicheKeyword: keyword,
+          launchYoutube: chosenPlatforms.includes('youtube'),
+          launchInstagram: chosenPlatforms.includes('instagram'),
+          launchTiktok: chosenPlatforms.includes('tiktok')
+        };
+        await chrome.storage.local.set({ [STORAGE_KEYS.SETTINGS]: updatedSettings });
+        await broadcastSettings(updatedSettings);
+
+        const durationMins = Math.max(1, Number(updatedSettings.sessionDuration) || 15);
+        const startedAt = Date.now();
+        const sessionEndAt = startedAt + durationMins * 60 * 1000;
+
+        const allTabs = await chrome.tabs.query({ url: ALL_TARGET_URLS });
+        const activeTabIds = [];
+        for (const platform of chosenPlatforms) {
+          const targetUrl = buildKeywordUrlForPlatform(platform, keyword);
+          const existing = allTabs.find(t => t.id && getPlatformForUrl(t.url) === platform);
+          try {
+            if (existing && chrome.tabs.update) {
+              const updated = await chrome.tabs.update(existing.id, { url: targetUrl });
+              activeTabIds.push((updated && updated.id) || existing.id);
+            } else if (chrome.tabs.create) {
+              const created = await chrome.tabs.create({ url: targetUrl, active: activeTabIds.length === 0 });
+              if (created && created.id) activeTabIds.push(created.id);
+            }
+          } catch (tabErr) {
+            console.error('Failed opening platform tab:', platform, tabErr);
+          }
+        }
+        const activeTabId = activeTabIds[0] || null;
+
+        state.isRunning = true;
+        state.isPaused = false;
+        state.startedAt = startedAt;
+        state.sessionEndAt = sessionEndAt;
+        state.pausedRemainingMs = null;
+
+        await withStatsLock(async () => {
+          await chrome.storage.local.set({
+            [STORAGE_KEYS.STATS]: { ...DEFAULT_STATS, sessionStart: startedAt },
+            [STORAGE_KEYS.LOGS]: []
+          });
+        });
+        chrome.alarms.create('sessionExpiry', { when: sessionEndAt });
+        const labelKw = keyword ? `"${keyword}"` : 'Default feed';
+        await appendLog('info', `Warm-up started (${EXT_VERSION}, ${durationMins}m) • ${labelKw} -> ${chosenPlatforms.join(', ')}`);
+
+        await chrome.storage.local.set({
+          [STORAGE_KEYS.STATE]: {
+            isRunning: true,
+            isPaused: false,
+            activeTabId,
+            activeTabIds,
+            nicheKeyword: keyword,
+            startedAt,
+            sessionEndAt,
+            pausedRemainingMs: null,
+            durationMins,
+            reason: null
+          }
+        });
+
+        await injectIntoOpenTabs();
+        await broadcastState();
+
+        sendResponse({
+          isRunning: true,
+          isPaused: false,
+          startedAt,
+          sessionEndAt,
+          durationMins,
+          activeTabIds,
+          launchedPlatforms: chosenPlatforms
+        });
+      }
       else if (message.type === 'TOGGLE_RUN') {
         const currentState = await chrome.storage.local.get(STORAGE_KEYS.STATE);
         const willRun = !(currentState[STORAGE_KEYS.STATE] || {}).isRunning;
@@ -827,7 +975,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const durationMins = Math.max(1, Number(settings.sessionDuration) || 15);
         const startedAt = willRun ? Date.now() : null;
         const sessionEndAt = willRun ? (startedAt + durationMins * 60 * 1000) : null;
-        const activeTabId = willRun ? await pickTargetTabId() : null;
+        const activeTabIds = willRun ? await pickTargetTabIds() : [];
+        const activeTabId = activeTabIds[0] || null;
 
         state.isRunning = willRun;
         state.isPaused = false;
@@ -845,7 +994,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             });
           });
           chrome.alarms.create('sessionExpiry', { when: sessionEndAt });
-          await appendLog('info', `Session started (${EXT_VERSION}, ${durationMins}m)`);
+          await appendLog('info', `Session started (${EXT_VERSION}, ${durationMins}m, ${activeTabIds.length} tab${activeTabIds.length === 1 ? '' : 's'})`);
         } else {
           chrome.alarms.clear('sessionExpiry').catch(() => {});
           await appendLog('info', 'Session stopped by user');
@@ -862,6 +1011,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             isRunning: willRun,
             isPaused: false,
             activeTabId,
+            activeTabIds,
+            nicheKeyword: settings.nicheKeyword || '',
             startedAt,
             sessionEndAt,
             pausedRemainingMs: null,
@@ -879,7 +1030,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           isPaused: false,
           startedAt,
           sessionEndAt,
-          durationMins
+          durationMins,
+          activeTabIds
         });
       }
       else if (message.type === 'GET_STATS') {
@@ -934,22 +1086,49 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return true;
 });
 
-// Inject content script into any Instagram or YouTube tabs that are already open
+// Inject content script into any Instagram, YouTube, or TikTok tabs that are already open
+function scriptFileForPlatform(platform) {
+  if (platform === 'youtube') return 'youtube_content.js';
+  if (platform === 'tiktok') return 'tiktok_content.js';
+  return 'content.js';
+}
+
 async function injectIntoOpenTabs() {
   try {
     const tabs = await chrome.tabs.query({ url: ALL_TARGET_URLS });
     await Promise.all(tabs.map(tab => {
       if (!tab.id || !tab.url) return Promise.resolve();
-      const isYoutube = /:\/\/([^/]+\.)?youtube\.com\//i.test(tab.url);
-      const file = isYoutube ? 'youtube_content.js' : 'content.js';
+      const platform = getPlatformForUrl(tab.url);
+      if (!platform) return Promise.resolve();
       return chrome.scripting.executeScript({
         target: { tabId: tab.id },
-        files: [file]
+        files: [scriptFileForPlatform(platform)]
       }).catch(() => {});
     }));
   } catch (e) {
     console.error('Tab injection failed:', e);
   }
+}
+
+if (chrome.tabs && chrome.tabs.onUpdated) {
+  chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
+    if (changeInfo.status !== 'complete' || !tab || !tab.url) return;
+    const platform = getPlatformForUrl(tab.url);
+    if (!platform) return;
+    const stored = await chrome.storage.local.get(STORAGE_KEYS.STATE);
+    const curr = stored[STORAGE_KEYS.STATE] || {};
+    if (!curr.isRunning) return;
+    const allowedIds = Array.isArray(curr.activeTabIds) && curr.activeTabIds.length
+      ? curr.activeTabIds
+      : (curr.activeTabId ? [curr.activeTabId] : []);
+    if (allowedIds.length && !allowedIds.includes(tabId)) return;
+
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: [scriptFileForPlatform(platform)]
+    }).catch(() => {});
+    await broadcastState();
+  });
 }
 
 chrome.runtime.onInstalled.addListener(() => {

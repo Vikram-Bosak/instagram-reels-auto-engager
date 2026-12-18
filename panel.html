@@ -2,15 +2,15 @@
 <html>
 <head>
   <meta charset="UTF-8">
-  <title>Reels & Shorts Auto-Engager Panel</title>
+  <title>Reels, Shorts &amp; TikTok Auto-Engager Panel</title>
   <link rel="stylesheet" href="panel.css">
 </head>
 <body>
   <div class="panel-container">
     <header>
       <div class="header-title-wrap">
-        <h1>📱 Reels & Shorts Engager</h1>
-        <span class="version-badge" id="versionBadge">v3.6</span>
+        <h1>📱 Reels, Shorts &amp; TikTok</h1>
+        <span class="version-badge" id="versionBadge">v3.7</span>
       </div>
       <div class="status-badge" id="statusBadge">Stopped</div>
     </header>
@@ -20,6 +20,21 @@
       <button id="pauseToggle" class="pause-btn" hidden>⏸️ Pause</button>
     </div>
     <div id="hint" class="hint" hidden></div>
+
+    <!-- Keyword Niche Warm-Up (All 3 Platforms) -->
+    <div class="settings-group keyword-box">
+      <h2>🎯 Keyword Niche Warm-Up (YT + IG + TikTok)</h2>
+      <p class="field-note">एक कीवर्ड डालें — बटन दबाते ही चुने हुए सभी प्लेटफॉर्म पर उसी कीवर्ड की रील्स/शॉर्ट्स खुलकर अपने आप प्ले और एंगेज होना शुरू हो जाएँगी।</p>
+      <div class="keyword-input-row">
+        <input type="text" id="nicheKeyword" placeholder="e.g. fitness, cooking, ai tools, crypto...">
+        <button type="button" id="launchKeywordBtn" class="launch-kw-btn">🚀 Open &amp; Start</button>
+      </div>
+      <div class="platform-pills">
+        <label class="platform-pill"><input type="checkbox" id="launchYoutube" checked> ▶️ YouTube Shorts</label>
+        <label class="platform-pill"><input type="checkbox" id="launchInstagram" checked> 📱 Instagram Reels</label>
+        <label class="platform-pill"><input type="checkbox" id="launchTiktok" checked> 🎵 TikTok</label>
+      </div>
+    </div>
 
     <!-- Session Timer Card -->
     <div class="settings-group timer-box">
