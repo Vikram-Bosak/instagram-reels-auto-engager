@@ -1,7 +1,7 @@
 // Background Service Worker for Instagram Reels & YouTube Shorts Auto-Engager
 // Handles state management, session timer auto-stop, safety limits, stats, and side-panel integration.
 
-const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.7';
+const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.8';
 
 const STORAGE_KEYS = {
   SETTINGS: 'ig_auto_settings',
@@ -229,7 +229,7 @@ function hourlyLimitFor(settings, actionType) {
   return 0;
 }
 
-const MAX_LOG_ENTRIES = 300;
+const MAX_LOG_ENTRIES = 1000;
 async function readLogs() {
   const res = await chrome.storage.local.get(STORAGE_KEYS.LOGS);
   return Array.isArray(res[STORAGE_KEYS.LOGS]) ? res[STORAGE_KEYS.LOGS] : [];
@@ -473,7 +473,7 @@ async function setTabKeepAlive(tabId, modeOrEnabled) {
             if (!window.__autoEngagerStopLock || !e || !e.isTrusted) return;
             if (Date.now() - (window.__autoEngagerStopLockTime || 0) < 600) return;
             const tgt = e.target;
-            if (tgt && tgt.closest && tgt.closest('#ig-auto-engager-hud, #yt-shorts-auto-engager-hud')) return;
+            if (tgt && tgt.closest && tgt.closest('#ig-auto-engager-hud, #yt-shorts-auto-engager-hud, #tt-auto-engager-hud')) return;
             if (e.type === 'keydown') {
               if (e.key === ' ' || e.key === 'k' || e.key === 'K') {
                 window.__autoEngagerStopLock = false;
@@ -732,6 +732,165 @@ if (chrome.runtime && chrome.runtime.onConnect) {
   });
 }
 
+async function insertCommentTextInMainWorld(tabId, targetId, text) {
+  if (!tabId || !targetId || !chrome.scripting || !chrome.scripting.executeScript) {
+    return { ok: false, reason: 'unavailable' };
+  }
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId },
+      world: 'MAIN',
+      func: async (tId, commentText) => {
+        const el = document.querySelector('[data-ae-comment-target="' + tId + '"]');
+        if (!el) return { ok: false, reason: 'target-not-found' };
+
+        const readClean = (node) => {
+          if (!node) return '';
+          if (node.tagName === 'TEXTAREA' || node.tagName === 'INPUT') {
+            return String(node.value || '').trim();
+          }
+          return String(node.innerText !== undefined ? node.innerText : (node.textContent || ''))
+            .replace(/[\u200B-\u200D\uFEFF]/g, '')
+            .trim();
+        };
+
+        const prefix = String(commentText || '').slice(0, Math.min(4, String(commentText || '').length)).toLowerCase();
+        const isMeaningful = (val) => {
+          if (!val) return false;
+          const lower = val.toLowerCase();
+          if (/^(add a comment|add comment|write a comment|टिप्पणी जोड़ें|कमेंट जोड़ें)\.{0,3}$/.test(lower)) return false;
+          return (prefix && lower.includes(prefix)) || val.length >= Math.min(3, String(commentText || '').length);
+        };
+
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        try { window.focus(); } catch (e) {}
+        try { el.focus(); el.click(); } catch (e) {}
+        await sleep(80);
+
+        if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+          const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+          const nativeSetter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+          const prevVal = el.value || '';
+          if (nativeSetter) nativeSetter.call(el, commentText);
+          else el.value = commentText;
+          if (el._valueTracker && typeof el._valueTracker.setValue === 'function') {
+            el._valueTracker.setValue(prevVal === commentText ? '' : prevVal);
+          }
+          try {
+            el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: commentText }));
+          } catch (e) {}
+          try {
+            el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertText', data: commentText }));
+          } catch (e) {
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+          await sleep(100);
+          const cur = readClean(el);
+          return { ok: isMeaningful(cur), method: 'main-react-input', text: cur };
+        }
+
+        const placeCaret = () => {
+          try {
+            el.focus();
+            const sel = window.getSelection();
+            if (sel) {
+              const range = document.createRange();
+              const anchor = el.querySelector('span[data-text="true"], [data-offset-key], [data-contents="true"], p') || el;
+              range.selectNodeContents(anchor);
+              range.collapse(false);
+              sel.removeAllRanges();
+              sel.addRange(range);
+            }
+          } catch (e) {}
+        };
+
+        // 1) ClipboardEvent('paste') — handled natively by Draft.js (TikTok) and Lexical (Instagram) even in unfocused tabs
+        placeCaret();
+        let pasteDt = null;
+        try {
+          pasteDt = new DataTransfer();
+          pasteDt.setData('text/plain', commentText);
+          el.dispatchEvent(new ClipboardEvent('paste', {
+            clipboardData: pasteDt,
+            bubbles: true,
+            cancelable: true,
+            composed: true
+          }));
+        } catch (e) {}
+        await sleep(140);
+        let cur = readClean(el);
+        if (isMeaningful(cur)) return { ok: true, method: 'main-paste', text: cur };
+
+        // 2) document.execCommand('insertText')
+        placeCaret();
+        try {
+          document.execCommand('insertText', false, commentText);
+        } catch (e) {}
+        await sleep(110);
+        cur = readClean(el);
+        if (isMeaningful(cur)) return { ok: true, method: 'main-exec', text: cur };
+
+        // 3) beforeinput + input (Lexical / Slate / ProseMirror)
+        placeCaret();
+        try {
+          const dt2 = new DataTransfer();
+          dt2.setData('text/plain', commentText);
+          el.dispatchEvent(new InputEvent('beforeinput', {
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+            inputType: 'insertText',
+            data: commentText,
+            dataTransfer: dt2
+          }));
+          el.dispatchEvent(new InputEvent('input', {
+            bubbles: true,
+            cancelable: false,
+            composed: true,
+            inputType: 'insertText',
+            data: commentText
+          }));
+        } catch (e) {}
+        await sleep(120);
+        cur = readClean(el);
+        if (isMeaningful(cur)) return { ok: true, method: 'main-beforeinput', text: cur };
+
+        // 4) Direct React onPaste prop invocation if DOM synthetic paste was ignored
+        try {
+          const dt3 = pasteDt || new DataTransfer();
+          if (!pasteDt) dt3.setData('text/plain', commentText);
+          const candidates = [el, el.parentElement, el.closest('[data-e2e="comment-input"]')].filter(Boolean);
+          for (const node of candidates) {
+            const propsKey = Object.keys(node).find(k => k.startsWith('__reactProps$') || k.startsWith('__reactEventHandlers$'));
+            const props = propsKey ? node[propsKey] : null;
+            if (props && typeof props.onPaste === 'function') {
+              placeCaret();
+              props.onPaste({
+                clipboardData: dt3,
+                target: el,
+                currentTarget: node,
+                preventDefault() {},
+                stopPropagation() {},
+                nativeEvent: { clipboardData: dt3 }
+              });
+              await sleep(140);
+              cur = readClean(el);
+              if (isMeaningful(cur)) return { ok: true, method: 'main-react-onpaste', text: cur };
+            }
+          }
+        } catch (e) {}
+
+        return { ok: false, reason: 'insert-did-not-update-dom', text: readClean(el) };
+      },
+      args: [targetId, String(text || '')]
+    });
+    return (results && results[0] && results[0].result) || { ok: false, reason: 'no-result' };
+  } catch (e) {
+    return { ok: false, reason: String(e && e.message || e) };
+  }
+}
+
 // Message listener
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   (async () => {
@@ -809,6 +968,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
       else if (message.type === 'GET_TAB_IDENTITY') {
         sendResponse({ tabId: sender && sender.tab ? sender.tab.id : null });
+      }
+      else if (message.type === 'MAIN_TYPE_COMMENT') {
+        const tabId = sender && sender.tab ? sender.tab.id : null;
+        const result = await insertCommentTextInMainWorld(tabId, message.targetId, message.text);
+        sendResponse(result);
       }
       else if (message.type === 'GET_TIER') {
         sendResponse({ tier: 'pro', freeSessionMaxMinutes: 0 });

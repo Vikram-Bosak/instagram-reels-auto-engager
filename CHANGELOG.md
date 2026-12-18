@@ -4,7 +4,16 @@ Every release is tagged in Git so you can easily inspect changes or restore/reve
 
 ---
 
-## v3.7 (Current)
+## v3.8 (Current)
+- **Fix: Reliable Instagram & TikTok Commenting (`background.js`, `content.js`, `tiktok_content.js`)**:
+  - Added a `MAIN`-world comment insertion helper (`MAIN_TYPE_COMMENT` / `insertCommentTextInMainWorld`) using native React `_valueTracker` syncing, `ClipboardEvent('paste')`, `document.execCommand`, `InputEvent('beforeinput')`, and React `onPaste` so Instagram (Lexical / React) and TikTok (Draft.js / React) comment editors actually receive typed text and enable the **Post** button — even when running in background tabs.
+  - Removed `field.textContent += ch` corruption in `tiktok_content.js`, added placeholder clicking (`clickTikTokCommentPlaceholder`), enabled-state checks for TikTok's Post button (`isPostButtonEnabled`), and strict post verification so neither Instagram nor TikTok ever increments `Commented` unless the comment input actually clears/submits.
+  - Fixed Instagram `findCommentInput()` (excluding search inputs and checking if the comment popup is already open before clicking the Comment icon) and `findPostButton()` (climbing past nested `<form>` wrappers up to 14 levels).
+  - Increased `MAX_LOG_ENTRIES` to `1000` so multi-platform sessions never evict earlier comment logs.
+
+---
+
+## v3.7 (Tag `v3.7` — `f923138`)
 - **Full 3-Platform Simultaneous Warm-Up (YouTube Shorts + Instagram Reels + TikTok)**:
   - Added full **TikTok** automation (`tiktok_content.js`) with Like, Save/Favorite, Follow, Comment, watch pacing, random gaps, blacklist, Captcha/safety block auto-stop, draggable HUD (`#tt-auto-engager-hud`), background tab keep-alive, and session-end pause lock.
   - Replaced single-tab `activeTabId` exclusion in `background.js` with per-platform `activeTabIds` (`pickTargetTabIds()` picks 1 YouTube + 1 Instagram + 1 TikTok tab simultaneously) so warming up all 3 platforms in the same browser no longer stops Instagram or TikTok when YouTube is running.

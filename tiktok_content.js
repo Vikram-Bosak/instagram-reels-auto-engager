@@ -4,7 +4,7 @@
   'use strict';
 
   const CURRENT_RUNTIME_ID = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id) ? chrome.runtime.id : 'tt-local';
-  const EXT_VERSION = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.7';
+  const EXT_VERSION = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.8';
   const prevInst = window.__ttAutoEngagerInstance;
   if (prevInst && prevInst.runtimeId === CURRENT_RUNTIME_ID && prevInst.active) {
     console.log('[TikTok Auto-Engager] Already active in this tab.');
@@ -782,119 +782,264 @@
     ]);
   }
 
+  function isSearchInput(el) {
+    if (!el) return true;
+    const type = (el.getAttribute('type') || '').toLowerCase();
+    if (type === 'search' || type === 'hidden') return true;
+    const meta = [
+      el.getAttribute('aria-label') || '',
+      el.getAttribute('placeholder') || '',
+      el.getAttribute('data-placeholder') || '',
+      el.getAttribute('name') || ''
+    ].join(' ').toLowerCase();
+    return meta.includes('search');
+  }
+
+  function readCleanFieldText(el) {
+    if (!el || !el.isConnected) return '';
+    const raw = (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT')
+      ? String(el.value || '')
+      : String(el.innerText !== undefined ? el.innerText : (el.textContent || ''));
+    const clean = raw.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+    const lower = clean.toLowerCase();
+    if (/^(add comment|add a comment|write a comment)\.{0,3}$/.test(lower)) return '';
+    return clean;
+  }
+
+  function clickTikTokCommentPlaceholder() {
+    const triggers = document.querySelectorAll(
+      '[data-e2e="comment-input"], .public-DraftEditorPlaceholder-root, [data-e2e="comment-placeholder"]'
+    );
+    for (const el of triggers) {
+      if (!isElementVisible(el)) continue;
+      syntheticClick(el);
+      return true;
+    }
+    for (const el of document.querySelectorAll('div, span')) {
+      if (!isElementVisible(el) || el.children.length > 2) continue;
+      const t = (el.innerText || el.textContent || '').trim().toLowerCase();
+      if (t === 'add comment...' || t === 'add comment' || t === 'add a comment...') {
+        syntheticClick(el);
+        return true;
+      }
+    }
+    return false;
+  }
+
   function findCommentInput() {
     const selectors = [
       '[data-e2e="comment-input"] [contenteditable="true"]',
       '[data-e2e="comment-input"] div[role="textbox"]',
       'div.public-DraftEditor-content[contenteditable="true"]',
+      '[data-e2e="comment-input"] textarea',
+      '[data-e2e="comment-input"] input[type="text"]',
       '[contenteditable="true"][aria-label*="comment" i]',
+      '[contenteditable="true"][aria-placeholder*="comment" i]',
       '[contenteditable="true"][data-placeholder*="comment" i]',
       'input[placeholder*="comment" i]',
       'textarea[placeholder*="comment" i]'
     ];
     for (const sel of selectors) {
       for (const el of document.querySelectorAll(sel)) {
-        if (isElementVisible(el)) return el;
+        if (!isElementVisible(el) || isSearchInput(el)) continue;
+        return el;
       }
     }
     return null;
   }
 
-  function findPostButton() {
-    const selectors = [
-      '[data-e2e="comment-post"]',
-      'div[data-e2e="comment-input"] ~ button',
-      'button[aria-label*="Post" i]'
-    ];
-    for (const sel of selectors) {
-      for (const btn of document.querySelectorAll(sel)) {
-        if (!isElementVisible(btn)) continue;
-        const disabled = btn.disabled || btn.getAttribute('aria-disabled') === 'true';
-        if (!disabled) return btn;
-      }
-    }
-    for (const btn of document.querySelectorAll('div[role="button"], button')) {
-      if (!isElementVisible(btn)) continue;
-      const t = (btn.innerText || btn.textContent || '').trim().toLowerCase();
-      if (t === 'post' && btn.getAttribute('aria-disabled') !== 'true') return btn;
-    }
-    return null;
-  }
-
-  async function typeCommentText(field, text, token) {
-    field.focus();
-    field.click();
-    await waitWithToken(250, token);
-    if (!isAlive(token)) return false;
-
-    try {
-      const sel = window.getSelection();
-      const range = document.createRange();
-      range.selectNodeContents(field);
-      range.collapse(false);
-      sel.removeAllRanges();
-      sel.addRange(range);
-    } catch (e) {}
-
-    let inserted = false;
-    try {
-      if (document.execCommand) {
-        inserted = document.execCommand('insertText', false, text);
-      }
-    } catch (e) {}
-
-    if (!inserted || !(field.textContent || field.value || '').includes(text.slice(0, 4))) {
-      for (const ch of text) {
-        if (!isAlive(token)) return false;
-        try {
-          if (document.execCommand && document.execCommand('insertText', false, ch)) {
-            await waitWithToken(randomDelay(25, 70), token);
-            continue;
-          }
-        } catch (e) {}
-        if (field.value !== undefined) {
-          field.value += ch;
-        } else {
-          field.textContent += ch;
-        }
-        field.dispatchEvent(new InputEvent('input', { bubbles: true, data: ch, inputType: 'insertText' }));
-        await waitWithToken(randomDelay(25, 70), token);
-      }
-    }
-    field.dispatchEvent(new Event('input', { bubbles: true }));
-    field.dispatchEvent(new Event('change', { bubbles: true }));
+  function isPostButtonEnabled(btn) {
+    if (!btn || !isElementVisible(btn)) return false;
+    if (btn.disabled) return false;
+    if (btn.getAttribute('aria-disabled') === 'true' || btn.getAttribute('data-disabled') === 'true') return false;
+    if (typeof btn.className === 'string' && /disabled/i.test(btn.className)) return false;
+    const style = getComputedStyle(btn);
+    if (style.pointerEvents === 'none' || style.cursor === 'not-allowed') return false;
     return true;
   }
 
+  function findPostButton(field) {
+    const selectors = [
+      '[data-e2e="comment-post"]',
+      'div[data-e2e="comment-input"] ~ button',
+      'div[data-e2e="comment-input"] ~ [role="button"]',
+      'button[aria-label*="Post" i]'
+    ];
+    if (field && field.isConnected) {
+      let p = field.parentElement;
+      for (let i = 0; i < 8 && p && p !== document.body; i++) {
+        for (const sel of selectors) {
+          for (const btn of p.querySelectorAll(sel)) {
+            if (isPostButtonEnabled(btn)) return btn;
+          }
+        }
+        for (const btn of p.querySelectorAll('div[role="button"], button, div[data-e2e="comment-post"]')) {
+          if (!isPostButtonEnabled(btn)) continue;
+          const t = (btn.innerText || btn.textContent || '').trim().toLowerCase();
+          if (t === 'post') return btn;
+        }
+        p = p.parentElement;
+      }
+    }
+    for (const sel of selectors) {
+      for (const btn of document.querySelectorAll(sel)) {
+        if (isPostButtonEnabled(btn)) return btn;
+      }
+    }
+    for (const btn of document.querySelectorAll('div[role="button"], button')) {
+      if (!isPostButtonEnabled(btn)) continue;
+      const t = (btn.innerText || btn.textContent || '').trim().toLowerCase();
+      if (t === 'post') return btn;
+    }
+    return null;
+  }
+
+  async function typeInMainWorld(field, text) {
+    if (!field || !field.isConnected) return { ok: false };
+    const targetId = `ae_tt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    field.setAttribute('data-ae-comment-target', targetId);
+    try {
+      const res = await chrome.runtime.sendMessage({
+        type: 'MAIN_TYPE_COMMENT',
+        targetId,
+        text
+      });
+      return res || { ok: false };
+    } catch (e) {
+      return { ok: false };
+    } finally {
+      try {
+        if (field.isConnected) field.removeAttribute('data-ae-comment-target');
+        document.querySelectorAll(`[data-ae-comment-target="${targetId}"]`).forEach(n => n.removeAttribute('data-ae-comment-target'));
+      } catch (e) {}
+    }
+  }
+
+  async function typeCommentText(field, text, token) {
+    let activeField = field;
+    const inputWrap = activeField.closest('[data-e2e="comment-input"]');
+    if (inputWrap) syntheticClick(inputWrap);
+    try { window.focus(); } catch (e) {}
+    activeField.focus();
+    syntheticClick(activeField);
+    await waitWithToken(260, token);
+    if (!isAlive(token)) return { ok: false, field: activeField };
+
+    if (!activeField.isConnected) {
+      const reFound = findCommentInput();
+      if (!reFound) return { ok: false, field: activeField };
+      activeField = reFound;
+      activeField.focus();
+    }
+
+    const prefix = text.slice(0, Math.min(4, text.length)).toLowerCase();
+    const hasExpectedText = (node) => {
+      const cur = readCleanFieldText(node).toLowerCase();
+      return cur.length > 0 && (cur.includes(prefix) || cur.length >= Math.min(3, text.length));
+    };
+
+    if (activeField.tagName === 'TEXTAREA' || activeField.tagName === 'INPUT') {
+      const mainRes = await typeInMainWorld(activeField, text);
+      return { ok: hasExpectedText(activeField) || !!(mainRes && mainRes.ok), field: activeField };
+    }
+
+    // Place caret inside Draft.js / Lexical inner editable leaf before trying execCommand
+    try {
+      const sel = window.getSelection();
+      if (sel) {
+        const range = document.createRange();
+        const leaf = activeField.querySelector('span[data-text="true"], [data-offset-key], [data-contents="true"], p') || activeField;
+        range.selectNodeContents(leaf);
+        range.collapse(false);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+    } catch (e) {}
+
+    let execFailed = false;
+    for (let idx = 0; idx < text.length; idx++) {
+      if (!isAlive(token)) return { ok: false, field: activeField };
+      const ch = text[idx];
+      const before = readCleanFieldText(activeField);
+      let execOk = false;
+      try { execOk = document.execCommand('insertText', false, ch); } catch (e) {}
+      const after = readCleanFieldText(activeField);
+      if (!execOk || after === before) {
+        execFailed = true;
+        break;
+      }
+      await waitWithToken(randomDelay(25, 65), token);
+    }
+
+    // If background-tab execCommand failed (or Draft.js didn't receive full string), use MAIN-world Draft.js paste/beforeinput
+    if (execFailed || !hasExpectedText(activeField)) {
+      const currentPartial = readCleanFieldText(activeField);
+      if (currentPartial && !currentPartial.toLowerCase().includes(prefix)) {
+        try {
+          const sel = window.getSelection();
+          if (sel) {
+            const range = document.createRange();
+            range.selectNodeContents(activeField);
+            sel.removeAllRanges();
+            sel.addRange(range);
+            document.execCommand('delete', false);
+          }
+        } catch (e) {}
+      }
+      const mainRes = await typeInMainWorld(activeField, text);
+      if (!activeField.isConnected) {
+        activeField = findCommentInput() || activeField;
+      }
+      return { ok: hasExpectedText(activeField) || !!(mainRes && mainRes.ok), field: activeField };
+    }
+
+    return { ok: hasExpectedText(activeField), field: activeField };
+  }
+
   async function postTikTokComment(container, text, token) {
+    const videoUrl = getActiveTikTokUrl(container);
     let field = findCommentInput();
+    if (!field) {
+      clickTikTokCommentPlaceholder();
+      await waitWithToken(250, token);
+      field = findCommentInput();
+    }
     if (!field) {
       const commentBtn = findCommentButton(container);
       if (commentBtn) {
         syntheticClick(commentBtn);
-        for (let i = 0; i < 12; i++) {
+        for (let i = 0; i < 14; i++) {
           await waitWithToken(220, token);
           if (!isAlive(token)) return false;
           field = findCommentInput();
           if (field) break;
+          if (i === 3) clickTikTokCommentPlaceholder();
         }
       }
     }
 
     if (!field) {
       hudLog('warn', 'Comment box not found');
-      await sendLog('warn', 'Comment box not found on this TikTok video', getActiveTikTokUrl(container));
+      await sendLog('warn', 'Comment box not found on this TikTok video', videoUrl);
       return false;
     }
 
     try {
-      const typed = await typeCommentText(field, text, token);
-      if (!typed || !isAlive(token)) return false;
+      const typedRes = await typeCommentText(field, text, token);
+      if (!isAlive(token)) return false;
+      field = (typedRes && typedRes.field) || field;
+
+      const textInBox = readCleanFieldText(field);
+      if (!typedRes || !typedRes.ok || !textInBox) {
+        hudLog('warn', 'Comment text did not register');
+        await sendLog('warn', 'TikTok comment box did not accept typed text', videoUrl);
+        return false;
+      }
 
       await waitWithToken(randomDelay(400, 750), token);
       let postBtn = null;
-      for (let i = 0; i < 8; i++) {
-        postBtn = findPostButton();
+      for (let i = 0; i < 14; i++) {
+        postBtn = findPostButton(field);
         if (postBtn) break;
         await waitWithToken(150, token);
       }
@@ -904,10 +1049,35 @@
       } else {
         field.focus();
         field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+        field.dispatchEvent(new KeyboardEvent('keypress', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
         field.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
       }
-      await waitWithToken(900, token);
+
+      // Strictly verify the comment input cleared after posting (never return fake true)
+      let submitted = false;
+      for (let i = 0; i < 16; i++) {
+        await waitWithToken(200, token);
+        if (!field.isConnected) {
+          submitted = true;
+          break;
+        }
+        const curVal = readCleanFieldText(field);
+        if (curVal === '') {
+          submitted = true;
+          break;
+        }
+        if (i === 5 && postBtn && isElementVisible(postBtn)) {
+          postBtn.click();
+        }
+      }
+
       try { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); } catch (e) {}
+
+      if (!submitted) {
+        hudLog('warn', postBtn ? 'TikTok comment did not submit' : 'Post button not found/enabled');
+        await sendLog('warn', postBtn ? 'TikTok comment did not clear after clicking Post' : 'Could not find enabled Post button on TikTok comment', videoUrl);
+        return false;
+      }
       return true;
     } catch (e) {
       return false;

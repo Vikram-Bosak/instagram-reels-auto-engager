@@ -4,7 +4,7 @@
   'use strict';
 
   const CURRENT_RUNTIME_ID = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id) ? chrome.runtime.id : 'ig-local';
-  const EXT_VERSION = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.7';
+  const EXT_VERSION = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.8';
   const prevInst = window.__igAutoEngagerInstance;
   if (prevInst && prevInst.runtimeId === CURRENT_RUNTIME_ID && prevInst.active) {
     console.log('[Instagram Reels Auto-Engager] Already active in this tab.');
@@ -1165,17 +1165,56 @@
   }
 
   // --- POST COMMENT ---
+  function isSearchField(el) {
+    if (!el) return true;
+    const type = (el.getAttribute('type') || '').toLowerCase();
+    if (type === 'search' || type === 'hidden') return true;
+    const meta = [
+      el.getAttribute('aria-label') || '',
+      el.getAttribute('placeholder') || '',
+      el.getAttribute('aria-placeholder') || '',
+      el.getAttribute('name') || '',
+      el.getAttribute('id') || ''
+    ].join(' ').toLowerCase();
+    return meta.includes('search') || meta.includes('खोज');
+  }
+
+  function readCleanFieldText(el) {
+    if (!el || !el.isConnected) return '';
+    const raw = (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT')
+      ? String(el.value || '')
+      : String(el.innerText !== undefined ? el.innerText : (el.textContent || ''));
+    const clean = raw.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+    const lower = clean.toLowerCase();
+    if (/^(add a comment|add comment|write a comment|टिप्पणी जोड़ें|कमेंट जोड़ें)\.{0,3}$/.test(lower)) {
+      return '';
+    }
+    return clean;
+  }
+
   function findCommentInput() {
-    const selectors = [
+    const primarySelectors = [
       'textarea[aria-label*="comment" i]',
       'textarea[placeholder*="comment" i]',
       'input[aria-label*="comment" i]',
       'input[placeholder*="comment" i]',
       'textarea[aria-label*="टिप्पणी" i]',
       'textarea[placeholder*="टिप्पणी" i]',
+      'input[aria-label*="टिप्पणी" i]',
+      'input[placeholder*="टिप्पणी" i]',
       '[contenteditable="true"][aria-label*="comment" i]',
       '[contenteditable="true"][aria-placeholder*="comment" i]',
-      '[contenteditable="true"][aria-label*="टिप्पणी" i]',
+      '[contenteditable="true"][data-placeholder*="comment" i]',
+      '[contenteditable="true"][aria-label*="टिप्पणी" i]'
+    ];
+    for (const sel of primarySelectors) {
+      for (const el of document.querySelectorAll(sel)) {
+        if (!isElementVisible(el) || el.closest('nav') || isSearchField(el)) continue;
+        return el;
+      }
+    }
+
+    const secondarySelectors = [
       '[contenteditable="true"][data-lexical-editor="true"]',
       '[contenteditable="true"][role="textbox"]',
       'div.notranslate[contenteditable="true"]',
@@ -1185,10 +1224,9 @@
       'form textarea',
       'form input[type="text"]'
     ];
-    for (const sel of selectors) {
+    for (const sel of secondarySelectors) {
       for (const el of document.querySelectorAll(sel)) {
-        if (!isElementVisible(el)) continue;
-        if (el.closest('nav')) continue;
+        if (!isElementVisible(el) || el.closest('nav') || isSearchField(el)) continue;
         return el;
       }
     }
@@ -1196,10 +1234,15 @@
   }
 
   function findPostButton(field) {
+    if (!field || !field.isConnected) return null;
     const POST_TEXTS = new Set([
       'post', 'पोस्ट करें', 'पोस्ट', 'publicar', 'publier', 'posten', 'pubblica', 'send', 'भेजें', 'paylaş', 'опубликовать'
     ]);
     const isPostCandidate = (b) => {
+      if (!isElementVisible(b)) return false;
+      if (b.disabled || b.getAttribute('aria-disabled') === 'true' || b.getAttribute('tabindex') === '-1') return false;
+      const style = getComputedStyle(b);
+      if (style.pointerEvents === 'none') return false;
       const t = (b.innerText || b.textContent || '').trim().toLowerCase();
       const label = (b.getAttribute('aria-label') || '').trim().toLowerCase();
       const svgLabels = getSvgLabels(b);
@@ -1211,24 +1254,20 @@
       );
     };
 
-    let scope = field.closest('form') || field.closest('div[role="dialog"]');
-    if (!scope) {
-      let p = field.parentElement;
-      for (let i = 0; i < 10 && p && p !== document.body; i++) {
-        if (Array.from(p.querySelectorAll('button, [role="button"]')).some(isPostCandidate)) {
-          scope = p;
-          break;
-        }
-        p = p.parentElement;
+    // Climb outward up to 14 levels from field (don't get trapped inside a <form> if Post sits beside it)
+    let p = field.parentElement;
+    for (let i = 0; i < 14 && p && p !== document.body && p !== document.documentElement; i++) {
+      for (const btn of p.querySelectorAll('button, [role="button"], [tabindex="0"]')) {
+        if (isPostCandidate(btn)) return btn;
       }
+      if (p.tagName === 'MAIN') break;
+      p = p.parentElement;
     }
-    if (!scope) return null;
 
-    for (const btn of scope.querySelectorAll('button, [role="button"]')) {
-      if (!isElementVisible(btn)) continue;
-      if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
-      if (isPostCandidate(btn)) {
-        return btn;
+    const dialog = field.closest('div[role="dialog"]');
+    if (dialog) {
+      for (const btn of dialog.querySelectorAll('button, [role="button"], [tabindex="0"]')) {
+        if (isPostCandidate(btn)) return btn;
       }
     }
     return null;
@@ -1248,43 +1287,87 @@
     return false;
   }
 
-  async function typeNaturally(field, text, token) {
-    try { window.focus(); } catch (e) {}
-    field.focus();
-    syntheticClick(field);
-    await waitWithToken(250, token);
-    if (!isAlive(token)) return false;
+  async function typeInMainWorld(field, text) {
+    if (!field || !field.isConnected) return { ok: false };
+    const targetId = `ae_ig_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    field.setAttribute('data-ae-comment-target', targetId);
+    try {
+      const res = await chrome.runtime.sendMessage({
+        type: 'MAIN_TYPE_COMMENT',
+        targetId,
+        text
+      });
+      return res || { ok: false };
+    } catch (e) {
+      return { ok: false };
+    } finally {
+      try {
+        if (field.isConnected) field.removeAttribute('data-ae-comment-target');
+        document.querySelectorAll(`[data-ae-comment-target="${targetId}"]`).forEach(n => n.removeAttribute('data-ae-comment-target'));
+      } catch (e) {}
+    }
+  }
 
-    if (field.tagName === 'TEXTAREA' || field.tagName === 'INPUT') {
-      const proto = field.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  async function typeNaturally(field, text, token) {
+    let activeField = field;
+    try { window.focus(); } catch (e) {}
+    activeField.focus();
+    syntheticClick(activeField);
+    await waitWithToken(250, token);
+    if (!isAlive(token)) return { ok: false, field: activeField };
+
+    if (!activeField.isConnected) {
+      const reFound = findCommentInput();
+      if (!reFound) return { ok: false, field: activeField };
+      activeField = reFound;
+      activeField.focus();
+    }
+
+    const prefix = text.slice(0, Math.min(4, text.length)).toLowerCase();
+    const hasExpectedText = (node) => {
+      const cur = readCleanFieldText(node).toLowerCase();
+      return cur.length > 0 && (cur.includes(prefix) || cur.length >= Math.min(3, text.length));
+    };
+
+    if (activeField.tagName === 'TEXTAREA' || activeField.tagName === 'INPUT') {
+      const proto = activeField.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
       const nativeSetter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
       let current = '';
       for (const ch of text) {
-        if (!isAlive(token)) return false;
+        if (!isAlive(token)) return { ok: false, field: activeField };
+        if (!activeField.isConnected) {
+          const reFound = findCommentInput();
+          if (!reFound) break;
+          activeField = reFound;
+        }
         current += ch;
         if (nativeSetter) {
-          nativeSetter.call(field, current);
+          nativeSetter.call(activeField, current);
         } else {
-          field.value = current;
+          activeField.value = current;
         }
-        field.dispatchEvent(new InputEvent('input', {
+        activeField.dispatchEvent(new InputEvent('input', {
           bubbles: true,
           cancelable: true,
           inputType: 'insertText',
           data: ch
         }));
-        await waitWithToken(randomDelay(30, 80), token);
+        await waitWithToken(randomDelay(25, 65), token);
       }
-      field.dispatchEvent(new Event('change', { bubbles: true }));
-      return true;
+      if (!activeField.isConnected) {
+        activeField = findCommentInput() || activeField;
+      }
+      // Sync React's MAIN-world _valueTracker so React always accepts the value and renders Post button
+      const mainRes = await typeInMainWorld(activeField, text);
+      return { ok: hasExpectedText(activeField) || !!(mainRes && mainRes.ok), field: activeField };
     }
 
-    // contenteditable (Lexical / Draft.js editor): place caret inside before execCommand
+    // contenteditable (Lexical / Draft.js): try execCommand when tab is active, then MAIN-world paste/beforeinput
     try {
       const sel = window.getSelection();
       if (sel) {
         const range = document.createRange();
-        const targetNode = field.querySelector('p') || field;
+        const targetNode = activeField.querySelector('p, span[data-text="true"], [data-contents="true"]') || activeField;
         range.selectNodeContents(targetNode);
         range.collapse(false);
         sel.removeAllRanges();
@@ -1292,45 +1375,44 @@
       }
     } catch (e) {}
 
-    let usedPasteFallback = false;
-    for (const ch of text) {
-      if (!isAlive(token)) return false;
-      const before = field.textContent || '';
-      const execOk = document.execCommand('insertText', false, ch);
-      const after = field.textContent || '';
+    let execFailed = false;
+    for (let idx = 0; idx < text.length; idx++) {
+      if (!isAlive(token)) return { ok: false, field: activeField };
+      const ch = text[idx];
+      const before = readCleanFieldText(activeField);
+      let execOk = false;
+      try { execOk = document.execCommand('insertText', false, ch); } catch (e) {}
+      const after = readCleanFieldText(activeField);
       if (!execOk || after === before) {
-        // Fallback for unfocused tabs (e.g. Side Panel holds keyboard focus):
-        // Lexical/Draft editors handle ClipboardEvent('paste') natively.
-        try {
-          const dt = new DataTransfer();
-          const remaining = text.slice(text.indexOf(ch));
-          dt.setData('text/plain', remaining);
-          field.dispatchEvent(new ClipboardEvent('paste', {
-            clipboardData: dt,
-            bubbles: true,
-            cancelable: true
-          }));
-          usedPasteFallback = true;
-        } catch (e) {}
-
-        if (!usedPasteFallback || (field.textContent || '') === before) {
-          field.dispatchEvent(new InputEvent('beforeinput', {
-            bubbles: true,
-            cancelable: true,
-            inputType: 'insertText',
-            data: text
-          }));
-          field.dispatchEvent(new InputEvent('input', {
-            bubbles: true,
-            inputType: 'insertText',
-            data: text
-          }));
-        }
+        execFailed = true;
         break;
       }
-      await waitWithToken(randomDelay(30, 80), token);
+      await waitWithToken(randomDelay(25, 65), token);
     }
-    return true;
+
+    if (execFailed || !hasExpectedText(activeField)) {
+      const currentPartial = readCleanFieldText(activeField);
+      if (currentPartial && !currentPartial.toLowerCase().includes(prefix)) {
+        // Clear partial broken text before MAIN insertion if needed
+        try {
+          const sel = window.getSelection();
+          if (sel) {
+            const range = document.createRange();
+            range.selectNodeContents(activeField);
+            sel.removeAllRanges();
+            sel.addRange(range);
+            document.execCommand('delete', false);
+          }
+        } catch (e) {}
+      }
+      const mainRes = await typeInMainWorld(activeField, text);
+      if (!activeField.isConnected) {
+        activeField = findCommentInput() || activeField;
+      }
+      return { ok: hasExpectedText(activeField) || !!(mainRes && mainRes.ok), field: activeField };
+    }
+
+    return { ok: hasExpectedText(activeField), field: activeField };
   }
 
   async function closeCommentDrawer(commentBtn, token) {
@@ -1360,47 +1442,61 @@
   }
 
   async function postComment(container, video, text, token) {
+    const reelUrl = getReelUrl();
     const commentBtn = findCommentButton(container, video);
-    if (!commentBtn) {
-      hudLog('warn', 'Comment button not found');
-      await sendLog('warn', 'Comment button not found on this reel');
-      return false;
-    }
+    let field = findCommentInput();
+    let openedByUs = false;
 
     try {
-      syntheticClick(commentBtn);
-
-      // Wait up to 3.2s for comment input box to appear (clicking placeholder if present)
-      let field = null;
-      let clickedPlaceholder = false;
-      for (let i = 0; i < 16; i++) {
-        if (!isAlive(token)) return false;
-        field = findCommentInput();
-        if (field) break;
-        if (i === 4 && !clickedPlaceholder) {
-          clickedPlaceholder = clickCommentPlaceholderIfAny();
+      if (!field) {
+        if (!commentBtn) {
+          hudLog('warn', 'Comment button not found');
+          await sendLog('warn', 'Comment button not found on this reel', reelUrl);
+          return false;
         }
-        await waitWithToken(200, token);
+        syntheticClick(commentBtn);
+        openedByUs = true;
+
+        // Wait up to 3.6s for comment input box to appear (clicking placeholder if present)
+        let clickedPlaceholder = false;
+        for (let i = 0; i < 18; i++) {
+          if (!isAlive(token)) return false;
+          field = findCommentInput();
+          if (field) break;
+          if ((i === 2 || i === 6) && !clickedPlaceholder) {
+            clickedPlaceholder = clickCommentPlaceholderIfAny();
+          }
+          await waitWithToken(200, token);
+        }
       }
 
       if (!field) {
         hudLog('warn', 'Comment input box not found');
-        await sendLog('warn', 'Comment input box did not open');
-        await closeCommentDrawer(commentBtn, token);
+        await sendLog('warn', 'Comment input box did not open on Instagram reel', reelUrl);
+        if (openedByUs) await closeCommentDrawer(commentBtn, token);
         return false;
       }
 
-      const typed = await typeNaturally(field, text, token);
-      if (!typed || !isAlive(token)) {
-        await closeCommentDrawer(commentBtn, token);
+      const typedRes = await typeNaturally(field, text, token);
+      if (!isAlive(token)) {
+        if (openedByUs) await closeCommentDrawer(commentBtn, token);
+        return false;
+      }
+      field = (typedRes && typedRes.field) || field;
+
+      const textInBox = readCleanFieldText(field);
+      if (!typedRes || !typedRes.ok || !textInBox) {
+        hudLog('warn', 'Comment text did not register');
+        await sendLog('warn', 'Instagram comment box did not accept typed text', reelUrl);
+        if (openedByUs) await closeCommentDrawer(commentBtn, token);
         return false;
       }
 
-      await waitWithToken(randomDelay(450, 850), token);
+      await waitWithToken(randomDelay(450, 800), token);
 
-      // Wait up to 1.5s for scoped Post button to become enabled
+      // Wait up to 2.4s for Post button to appear/enable
       let postBtn = null;
-      for (let i = 0; i < 10; i++) {
+      for (let i = 0; i < 16; i++) {
         postBtn = findPostButton(field);
         if (postBtn) break;
         await waitWithToken(150, token);
@@ -1409,36 +1505,44 @@
       if (postBtn) {
         syntheticClick(postBtn);
       } else {
-        // Fallback: submit via Enter key inside comment input
         field.focus();
         field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+        field.dispatchEvent(new KeyboardEvent('keypress', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
         field.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
       }
 
-      // Wait for submission to clear input or complete
+      // Strictly verify that the previously populated input box cleared or detached
       let submitted = false;
-      for (let i = 0; i < 12; i++) {
+      for (let i = 0; i < 15; i++) {
         await waitWithToken(200, token);
         if (!field.isConnected) {
           submitted = true;
           break;
         }
-        const val = (field.value !== undefined ? field.value : field.textContent || '').trim();
-        if (val === '') {
+        const curVal = readCleanFieldText(field);
+        if (curVal === '') {
           submitted = true;
           break;
         }
+        if (i === 4 && postBtn && isElementVisible(postBtn)) {
+          postBtn.click();
+        }
       }
 
-      await closeCommentDrawer(commentBtn, token);
-      if (!submitted && !postBtn) {
-        hudLog('warn', 'Post comment button not found');
-        await sendLog('warn', 'Could not find Post button for comment');
+      if (openedByUs) {
+        await closeCommentDrawer(commentBtn, token);
+      } else {
+        try { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); } catch (e) {}
+      }
+
+      if (!submitted) {
+        hudLog('warn', postBtn ? 'Comment did not submit' : 'Post comment button not found');
+        await sendLog('warn', postBtn ? 'Instagram comment did not clear after clicking Post' : 'Could not find Post button for Instagram comment', reelUrl);
         return false;
       }
       return true;
     } catch (e) {
-      await closeCommentDrawer(commentBtn, token);
+      if (openedByUs) await closeCommentDrawer(commentBtn, token);
       return false;
     }
   }
@@ -1644,7 +1748,7 @@
     const canLikeHere = !!(likeBtnCandidate && !isAlreadyLiked(likeBtnCandidate));
     const canSaveHere = !!((saveBtnCandidate && !isAlreadySaved(saveBtnCandidate)) || moreBtnCandidate);
     const canFollowHere = !!followBtnCandidate;
-    const canCommentHere = !!commentBtnCandidate;
+    const canCommentHere = !!(commentBtnCandidate || findCommentInput());
 
     if (wantLike && !canLikeHere) {
       const reason = !likeBtnCandidate ? 'Like button not found on this reel' : 'reel already liked';

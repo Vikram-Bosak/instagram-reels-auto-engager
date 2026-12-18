@@ -5,7 +5,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const statusBadge = document.getElementById('statusBadge');
   const versionBadge = document.getElementById('versionBadge');
   const hint = document.getElementById('hint');
-  const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.7';
+  const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version_name) || 'v3.8';
   if (versionBadge) versionBadge.textContent = EXT_VERSION;
 
   // Keyword Niche Warm-Up elements
@@ -555,7 +555,7 @@ document.addEventListener('DOMContentLoaded', () => {
         renderQuota(followQuotaEl, 'Follows this hour', response.followQuota);
         renderQuota(commentQuotaEl, 'Comments this hour', response.commentQuota);
         if (Array.isArray(response.logs)) {
-          logEntries = response.logs.slice(0, 300);
+          logEntries = response.logs.slice(0, 1000);
           renderLog();
         }
       }
@@ -753,7 +753,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (response && response.stats) {
         stats = response.stats;
         if (Array.isArray(response.logs)) {
-          logEntries = response.logs.slice(0, 300);
+          logEntries = response.logs.slice(0, 1000);
           renderLog();
         } else {
           const bump = (key, kind) => {

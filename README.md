@@ -1,9 +1,9 @@
-# 📱▶️🎵 YouTube, Instagram & TikTok Auto-Engager (`v3.7`)
+# 📱▶️🎵 YouTube, Instagram & TikTok Auto-Engager (`v3.8`)
 
 YouTube Shorts, Instagram Reels और TikTok तीनों को एक साथ एक ही ब्राउज़र में और **एक कीवर्ड** से ऑटो-वार्म अप करने वाला क्रोम एक्सटेंशन (Manifest V3)।
 
 - 🌐 **GitHub Page & Download:** [https://vikram-bosak.github.io/instagram-reels-auto-engager/](https://vikram-bosak.github.io/instagram-reels-auto-engager/)
-- 📦 **Direct Extension ZIP (`v3.7`):** [docs/downloads/instagram-reels-auto-engager-v3.7.zip](./docs/downloads/instagram-reels-auto-engager-v3.7.zip)
+- 📦 **Direct Extension ZIP (`v3.8`):** [docs/downloads/instagram-reels-auto-engager-v3.8.zip](./docs/downloads/instagram-reels-auto-engager-v3.8.zip)
 - 📜 **Changelog:** [CHANGELOG.md](./CHANGELOG.md)
 
 ---
@@ -23,7 +23,7 @@ YouTube Shorts, Instagram Reels और TikTok तीनों को एक स�
 
 ## 🚀 Chrome में कैसे लोड करें
 
-1. ऊपर दिए लिंक (या GitHub Releases) से `v3.7` ZIP डाउनलोड करके अनज़िप (Extract) करें।
+1. ऊपर दिए लिंक (या GitHub Releases) से `v3.8` ZIP डाउनलोड करके अनज़िप (Extract) करें।
 2. क्रोम में `chrome://extensions/` खोलें और **Developer mode** ऑन करें।
 3. **"Load unpacked"** पर क्लिक करके एक्सटेंशन फ़ोल्डर चुनें (यदि पहले से लोड है तो **Reload 🔄** दबाएँ)।
-4. Side Panel में **`v3.7`** देखें — कीवर्ड डालकर **🚀 Open & Start** दबाएँ या **Start** से शुरू करें!
+4. Side Panel में **`v3.8`** देखें — कीवर्ड डालकर **🚀 Open & Start** दबाएँ या **Start** से शुरू करें!
